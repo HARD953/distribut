@@ -1,846 +1,425 @@
-import React, { useState, useEffect } from 'react';
+"use client";
+
+/*
+  Menu « Paramètres » : tout ce qui est enregistré ici l'est côté serveur.
+    Mon compte, Sécurité, Notifications & affichage  → /me/, /me/password/, /me/preferences/ (chaque utilisateur)
+    Plateforme                                      → /configuration/ (lecture pour tous, modification : SuperU)
+    Sauvegarde                                      → /configuration/export/<kind>/ (SuperU)
+    À propos                                        → /configuration/about/ (chiffres réels)
+  Les réglages de la plateforme sont réellement utilisés : rayon de preuve GPS des visites, fraîcheur des fiches,
+  fournisseur de paiement par défaut, délai du crédit boutique, consentement exigé pour l'API partenaires.
+*/
+import { navKicker } from "./ui/navigation";
+import React, { useEffect, useState } from "react";
 import {
-  Settings, User, Lock, Bell, CreditCard, Globe, Database,
-  Shield, Info, Save, Loader2, CheckCircle, AlertCircle,
-  Camera, Upload, Image as ImageIcon, X,
-} from 'lucide-react';
-import { useAuth } from './AuthContext';
+  Bell, Building2, Camera, CheckCircle2, Database, Download, Info, Lock, Save, Settings, ShieldCheck, User,
+} from "lucide-react";
+import { useAuth, type User as AuthUser } from "./AuthContext";
+import { API_URL } from "@/lib/config";
+import { Banner, C, ErrorBox, Field, Loading, Panel, Tabs, apiGet, apiSend, btn, btnGhost, downloadFile, fmt, fmtDateTime, inputStyle, KpiCard } from "./ui/kit";
+import { Select } from "./ui/inputs";
 
-/* ─── Palette & Gradients ─────────────────────────────────── */
-const COLORS = {
-  navy:       '#0D1B2A',
-  blue:       '#1A8FD1',
-  blueLight:  '#4FB3E8',
-  blueDark:   '#0D6FAB',
-  green:      '#10B981',
-  greenLight: '#34D399',
-  orange:     '#F59E0B',
-  red:        '#EF4444',
-  purple:     '#8B5CF6',
-  teal:       '#14B8A6',
-  white:      '#FFFFFF',
-  grayLight:  '#F2F6FA',
-  gray:       '#2A4055',
-  grayDark:   '#0A1520',
-  grayMuted:  '#1A3A50',
-};
+type Section = "compte" | "securite" | "preferences" | "plateforme" | "sauvegarde" | "apropos";
 
-const GRADIENTS = {
-  primary:   'linear-gradient(135deg, #667eea 0%, #764ba2 100%)',
-  secondary: 'linear-gradient(135deg, #4facfe 0%, #00f2fe 100%)',
-  success:   'linear-gradient(135deg, #43e97b 0%, #38f9d7 100%)',
-  warning:   'linear-gradient(135deg, #fa709a 0%, #fee140 100%)',
-  danger:    'linear-gradient(135deg, #EF4444 0%, #DC2626 100%)',
-  dark:      'linear-gradient(135deg, #0D1B2A 0%, #1a2f3f 100%)',
-  card:      'linear-gradient(135deg, #ffffff 0%, #f8fafc 100%)',
-};
+interface Preferences {
+  notify_email: boolean; notify_sms: boolean; notify_push: boolean;
+  alert_stock_out: boolean; alert_low_stock: boolean; alert_late_payment: boolean;
+  language: string; date_format: string;
+}
+interface Platform {
+  organization_name: string; support_email: string; support_phone: string;
+  default_language: string; timezone: string; currency: string;
+  visit_geofence_m: number; freshness_days: number;
+  payment_provider: string; credit_term_days: number;
+  require_consent_for_sharing: boolean; data_retention_days: number;
+  updated_at: string; updated_by_name: string | null; can_edit: boolean; payment_providers: { code: string; label: string }[];
+}
+interface About {
+  version: string; environment: string; database: string; last_migration: string | null; last_migration_at: string | null;
+  server_time: string; counts: { users: number; points_of_sale: number; points_of_sale_with_consent: number; orders: number };
+}
 
-/* ─── Gradient Stripe ─────────────────────────────────────── */
-const GradientStripe = ({ height = 3 }: { height?: number }) => (
-  <div style={{
-    height,
-    flexShrink: 0,
-    background: 'linear-gradient(90deg, #667eea 0%, #764ba2 25%, #f093fb 50%, #4facfe 75%, #00f2fe 100%)',
-  }} />
-);
+const SECTIONS: { value: Section; label: string; icon: React.ComponentType<any> }[] = [
+  { value: "compte", label: "Mon compte", icon: User },
+  { value: "securite", label: "Sécurité", icon: Lock },
+  { value: "preferences", label: "Notifications & affichage", icon: Bell },
+  { value: "plateforme", label: "Plateforme", icon: Building2 },
+  { value: "sauvegarde", label: "Sauvegarde", icon: Database },
+  { value: "apropos", label: "À propos", icon: Info },
+];
 
-/* ─── Toggle Switch ───────────────────────────────────────── */
-const Toggle = ({
-  checked,
-  onChange,
-}: {
-  checked: boolean;
-  onChange: (v: boolean) => void;
-}) => (
-  <div
-    onClick={() => onChange(!checked)}
-    style={{
-      width: 44,
-      height: 24,
-      borderRadius: 12,
-      background: checked ? COLORS.blue : COLORS.blueLight,
-      position: 'relative',
-      cursor: 'pointer',
-      transition: 'background 0.2s',
-      flexShrink: 0,
-    }}
-  >
-    <div style={{
-      position: 'absolute',
-      top: 3,
-      left: checked ? 23 : 3,
-      width: 18,
-      height: 18,
-      borderRadius: '50%',
-      background: COLORS.white,
-      transition: 'left 0.2s',
-      boxShadow: '0 1px 4px rgba(0,0,0,0.2)',
-    }} />
-  </div>
-);
-
-/* ─── Section Title ───────────────────────────────────────── */
-const SectionTitle = ({ icon: Icon, label }: { icon: any; label: string }) => (
-  <h4 style={{
-    display: 'flex', alignItems: 'center', gap: 6,
-    fontSize: 11, fontWeight: 700, color: COLORS.grayDark,
-    textTransform: 'uppercase', letterSpacing: '0.07em',
-    marginBottom: 16,
-  }}>
-    <Icon size={13} color={COLORS.blue} /> {label}
-  </h4>
-);
-
-/* ─── Form Input ──────────────────────────────────────────── */
-const FormInput = ({
-  label, value, onChange, type = 'text', placeholder = '', readOnly = false,
-}: {
-  label: string; value: string; onChange?: (v: string) => void;
-  type?: string; placeholder?: string; readOnly?: boolean;
-}) => (
-  <div>
-    <label style={{
-      display: 'block', fontSize: 10, fontWeight: 700, color: COLORS.gray,
-      textTransform: 'uppercase', letterSpacing: '0.07em', marginBottom: 5,
-    }}>{label}</label>
-    <input
-      type={type}
-      value={value}
-      readOnly={readOnly}
-      placeholder={placeholder}
-      onChange={(e) => onChange?.(e.target.value)}
-      style={{
-        width: '100%', padding: '9px 12px',
-        border: `1px solid ${COLORS.blueLight}`, borderRadius: 9,
-        fontSize: 13, background: readOnly ? COLORS.grayLight : COLORS.grayLight,
-        outline: 'none', fontFamily: 'inherit', color: COLORS.grayDark,
-        transition: 'border 0.15s, box-shadow 0.15s',
-        cursor: readOnly ? 'not-allowed' : 'text',
-        opacity: readOnly ? 0.7 : 1,
-        boxSizing: 'border-box',
-      }}
-      onFocus={(e) => {
-        if (!readOnly) {
-          e.currentTarget.style.borderColor = COLORS.blue;
-          e.currentTarget.style.background = COLORS.white;
-          e.currentTarget.style.boxShadow = `0 0 0 3px rgba(26,143,209,0.12)`;
-        }
-      }}
-      onBlur={(e) => {
-        e.currentTarget.style.borderColor = COLORS.blueLight;
-        e.currentTarget.style.background = COLORS.grayLight;
-        e.currentTarget.style.boxShadow = 'none';
-      }}
-    />
-  </div>
-);
-
-/* ─── Form Select ─────────────────────────────────────────── */
-const FormSelect = ({
-  label, value, onChange, children,
-}: {
-  label: string; value: string; onChange: (v: string) => void; children: React.ReactNode;
-}) => (
-  <div>
-    <label style={{
-      display: 'block', fontSize: 10, fontWeight: 700, color: COLORS.gray,
-      textTransform: 'uppercase', letterSpacing: '0.07em', marginBottom: 5,
-    }}>{label}</label>
-    <select
-      value={value}
-      onChange={(e) => onChange(e.target.value)}
-      style={{
-        width: '100%', padding: '9px 12px',
-        border: `1px solid ${COLORS.blueLight}`, borderRadius: 9,
-        fontSize: 13, background: COLORS.grayLight, outline: 'none',
-        fontFamily: 'inherit', color: COLORS.grayDark,
-        boxSizing: 'border-box',
-      }}
-    >
-      {children}
-    </select>
-  </div>
-);
-
-/* ─── Toggle Row ──────────────────────────────────────────── */
-const ToggleRow = ({
-  title, description, checked, onChange,
-}: {
-  title: string; description: string; checked: boolean; onChange: (v: boolean) => void;
-}) => (
-  <div style={{
-    display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-    padding: '12px 14px', borderRadius: 10,
-    background: COLORS.grayLight, border: `1px solid ${COLORS.blueLight}`,
-  }}>
-    <div>
-      <p style={{ fontWeight: 700, color: COLORS.grayDark, fontSize: 13 }}>{title}</p>
-      <p style={{ fontSize: 11, color: COLORS.gray, marginTop: 2 }}>{description}</p>
-    </div>
-    <Toggle checked={checked} onChange={onChange} />
-  </div>
-);
-
-/* ─── Info Row ────────────────────────────────────────────── */
-const InfoRow = ({ label, value }: { label: string; value: string }) => (
-  <div style={{
-    display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-    padding: '10px 14px', borderRadius: 10,
-    background: COLORS.grayLight, border: `1px solid ${COLORS.blueLight}`,
-  }}>
-    <span style={{ fontSize: 12, color: COLORS.gray, fontWeight: 600 }}>{label}</span>
-    <span style={{ fontSize: 12, fontWeight: 700, color: COLORS.grayDark }}>{value}</span>
-  </div>
-);
-
-/* ─── Action Button ───────────────────────────────────────── */
-const ActionButton = ({
-  children, onClick, gradient = GRADIENTS.primary, disabled = false, icon: Icon,
-}: {
-  children: React.ReactNode;
-  onClick?: () => void;
-  gradient?: string;
-  disabled?: boolean;
-  icon?: any;
-}) => (
-  <button
-    onClick={onClick}
-    disabled={disabled}
-    style={{
-      display: 'inline-flex', alignItems: 'center', gap: 7,
-      padding: '9px 18px', borderRadius: 9,
-      background: gradient, color: COLORS.white,
-      fontSize: 12, fontWeight: 700,
-      border: 'none', cursor: disabled ? 'not-allowed' : 'pointer',
-      fontFamily: 'inherit', transition: 'transform 0.15s',
-      opacity: disabled ? 0.6 : 1,
-    }}
-    onMouseEnter={(e) => { if (!disabled) (e.currentTarget as HTMLElement).style.transform = 'scale(1.02)'; }}
-    onMouseLeave={(e) => { (e.currentTarget as HTMLElement).style.transform = 'scale(1)'; }}
-  >
-    {Icon && <Icon size={13} />}
-    {children}
-  </button>
-);
-
-/* ─── Card Wrapper ────────────────────────────────────────── */
-const Card = ({ children, style = {} }: { children: React.ReactNode; style?: React.CSSProperties }) => (
-  <div style={{
-    background: COLORS.white,
-    border: `1px solid ${COLORS.blueLight}`,
-    borderRadius: 14,
-    overflow: 'hidden',
-    transition: 'box-shadow 0.2s',
-    ...style,
-  }}
-    onMouseEnter={(e) => { (e.currentTarget as HTMLElement).style.boxShadow = '0 5px 20px rgba(0,0,0,0.08)'; }}
-    onMouseLeave={(e) => { (e.currentTarget as HTMLElement).style.boxShadow = 'none'; }}
-  >
-    <GradientStripe height={2} />
-    <div style={{ padding: 20 }}>{children}</div>
-  </div>
-);
-
-/* ═══════════════════════════════════════════════════════════
-   MAIN COMPONENT
-═══════════════════════════════════════════════════════════ */
-const ParametresManagement: React.FC = () => {
-  const { user } = useAuth();
-  const [activeSection, setActiveSection] = useState('compte');
-  const [isLoading, setIsLoading] = useState(false);
-  const [saveSuccess, setSaveSuccess] = useState(false);
-
-  const [formData, setFormData] = useState({
-    email: user?.email || '',
-    currentPassword: '',
-    newPassword: '',
-    confirmPassword: '',
-    notifEmail: true,
-    notifSMS: false,
-    notifPush: true,
-    alertRupture: true,
-    alertFaible: true,
-    language: 'fr',
-    timezone: 'Africa/Abidjan',
-    currency: 'XOF',
-    dataAnalytics: true,
-    personalizedAds: false,
-  });
-
-  const sections = [
-    { id: 'compte',          icon: User,       label: 'Compte' },
-    { id: 'securite',        icon: Lock,       label: 'Sécurité' },
-    { id: 'notifications',   icon: Bell,       label: 'Notifications' },
-    { id: 'paiement',        icon: CreditCard, label: 'Paiement' },
-    { id: 'international',   icon: Globe,      label: 'International' },
-    { id: 'sauvegarde',      icon: Database,   label: 'Sauvegarde' },
-    { id: 'confidentialite', icon: Shield,     label: 'Confidentialité' },
-    { id: 'apropos',         icon: Info,       label: 'À propos' },
-  ];
-
-  const update = (key: string, value: any) =>
-    setFormData((prev) => ({ ...prev, [key]: value }));
-
-  const handleSubmit = async () => {
-    setIsLoading(true);
-    await new Promise((r) => setTimeout(r, 1500));
-    setIsLoading(false);
-    setSaveSuccess(true);
-    setTimeout(() => setSaveSuccess(false), 3000);
-  };
-
-  const showSaveBar = !['apropos', 'sauvegarde'].includes(activeSection);
-
-  /* ── Section renderers ── */
-  const renderCompte = () => (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
-      <Card>
-        <SectionTitle icon={User} label="Informations du compte" />
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14 }}>
-          <FormInput label="Nom d'utilisateur" value={user?.username || ''} readOnly />
-          <FormInput
-            label="Email"
-            type="email"
-            value={formData.email}
-            onChange={(v) => update('email', v)}
-          />
-        </div>
-      </Card>
-
-      <Card>
-        <SectionTitle icon={Camera} label="Photo de profil" />
-        <div style={{ display: 'flex', alignItems: 'center', gap: 20 }}>
-          <div style={{
-            width: 80, height: 80, borderRadius: 14,
-            background: GRADIENTS.primary,
-            display: 'flex', alignItems: 'center', justifyContent: 'center',
-            flexShrink: 0, overflow: 'hidden',
-            border: `2px solid ${COLORS.blueLight}`,
-          }}>
-            {user?.email
-              ? <span style={{ fontSize: 24, fontWeight: 700, color: COLORS.white }}>
-                  {user.email.substring(0, 2).toUpperCase()}
-                </span>
-              : <User size={28} color={COLORS.white} />}
-          </div>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <ActionButton gradient={GRADIENTS.primary} icon={Upload}>
-              Changer la photo
-            </ActionButton>
-            <button style={{
-              padding: '7px 14px', borderRadius: 9,
-              border: `1px solid ${COLORS.blueLight}`,
-              background: 'transparent', color: COLORS.gray,
-              fontSize: 12, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit',
-            }}>
-              Supprimer
-            </button>
-          </div>
-        </div>
-      </Card>
-    </div>
-  );
-
-  const renderSecurite = () => (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
-      <Card>
-        <SectionTitle icon={Lock} label="Changer le mot de passe" />
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-          <FormInput
-            label="Mot de passe actuel"
-            type="password"
-            value={formData.currentPassword}
-            onChange={(v) => update('currentPassword', v)}
-            placeholder="••••••••"
-          />
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14 }}>
-            <FormInput
-              label="Nouveau mot de passe"
-              type="password"
-              value={formData.newPassword}
-              onChange={(v) => update('newPassword', v)}
-              placeholder="••••••••"
-            />
-            <FormInput
-              label="Confirmer le mot de passe"
-              type="password"
-              value={formData.confirmPassword}
-              onChange={(v) => update('confirmPassword', v)}
-              placeholder="••••••••"
-            />
-          </div>
-          {formData.newPassword && formData.confirmPassword &&
-            formData.newPassword !== formData.confirmPassword && (
-            <div style={{
-              display: 'flex', alignItems: 'center', gap: 7, padding: '10px 14px',
-              borderRadius: 10, background: GRADIENTS.danger,
-              border: `1px solid ${COLORS.red}`, color: COLORS.white, fontSize: 12, fontWeight: 600,
-            }}>
-              <AlertCircle size={13} /> Les mots de passe ne correspondent pas
-            </div>
-          )}
-        </div>
-      </Card>
-
-      <Card>
-        <SectionTitle icon={Shield} label="Authentification à deux facteurs" />
-        <div style={{
-          display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-          padding: '14px 16px', borderRadius: 10,
-          background: COLORS.grayLight, border: `1px solid ${COLORS.blueLight}`,
-        }}>
-          <div>
-            <p style={{ fontWeight: 700, color: COLORS.grayDark, fontSize: 13 }}>Authentification 2FA</p>
-            <p style={{ fontSize: 11, color: COLORS.gray, marginTop: 2 }}>
-              Ajoutez une couche de sécurité supplémentaire à votre compte
-            </p>
-          </div>
-          <ActionButton gradient={GRADIENTS.success} icon={Shield}>Activer</ActionButton>
-        </div>
-      </Card>
-    </div>
-  );
-
-  const renderNotifications = () => (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
-      <Card>
-        <SectionTitle icon={Bell} label="Préférences de notification" />
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          <ToggleRow
-            title="Notifications par email"
-            description="Recevoir des notifications importantes par email"
-            checked={formData.notifEmail}
-            onChange={(v) => update('notifEmail', v)}
-          />
-          <ToggleRow
-            title="Notifications SMS"
-            description="Recevoir des alertes importantes par SMS"
-            checked={formData.notifSMS}
-            onChange={(v) => update('notifSMS', v)}
-          />
-          <ToggleRow
-            title="Notifications push"
-            description="Recevoir des notifications sur votre appareil"
-            checked={formData.notifPush}
-            onChange={(v) => update('notifPush', v)}
-          />
-        </div>
-      </Card>
-
-      <Card>
-        <SectionTitle icon={AlertCircle} label="Alertes de stock" />
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          <ToggleRow
-            title="Alertes de rupture"
-            description="Recevoir une alerte quand un produit est en rupture"
-            checked={formData.alertRupture}
-            onChange={(v) => update('alertRupture', v)}
-          />
-          <ToggleRow
-            title="Alertes de stock faible"
-            description="Recevoir une alerte quand un produit est en stock faible"
-            checked={formData.alertFaible}
-            onChange={(v) => update('alertFaible', v)}
-          />
-        </div>
-      </Card>
-    </div>
-  );
-
-  const renderPaiement = () => (
-    <Card>
-      <SectionTitle icon={CreditCard} label="Méthodes de paiement" />
-      <div style={{
-        padding: 32, textAlign: 'center',
-        border: `2px dashed ${COLORS.blueLight}`, borderRadius: 12,
-      }}>
-        <div style={{
-          width: 52, height: 52, background: GRADIENTS.primary, borderRadius: 14,
-          display: 'flex', alignItems: 'center', justifyContent: 'center',
-          margin: '0 auto 12px',
-        }}>
-          <CreditCard size={22} color={COLORS.white} />
-        </div>
-        <p style={{ fontWeight: 700, color: COLORS.grayDark, fontSize: 13, marginBottom: 4 }}>
-          Aucune méthode de paiement enregistrée
-        </p>
-        <p style={{ fontSize: 11, color: COLORS.gray, marginBottom: 16 }}>
-          Ajoutez une carte bancaire ou un compte mobile money
-        </p>
-        <ActionButton gradient={GRADIENTS.primary} icon={CreditCard}>
-          Ajouter un moyen de paiement
-        </ActionButton>
-      </div>
-    </Card>
-  );
-
-  const renderInternational = () => (
-    <Card>
-      <SectionTitle icon={Globe} label="Langue et région" />
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 14 }}>
-        <FormSelect label="Langue" value={formData.language} onChange={(v) => update('language', v)}>
-          <option value="fr">Français</option>
-          <option value="en">English</option>
-        </FormSelect>
-        <FormSelect label="Fuseau horaire" value={formData.timezone} onChange={(v) => update('timezone', v)}>
-          <option value="Africa/Abidjan">Abidjan (UTC+0)</option>
-          <option value="Africa/Lagos">Lagos (UTC+1)</option>
-          <option value="Europe/Paris">Paris (UTC+2)</option>
-        </FormSelect>
-        <FormSelect label="Devise" value={formData.currency} onChange={(v) => update('currency', v)}>
-          <option value="XOF">Franc CFA (XOF)</option>
-          <option value="EUR">Euro (€)</option>
-          <option value="USD">Dollar US ($)</option>
-        </FormSelect>
-      </div>
-    </Card>
-  );
-
-  const renderSauvegarde = () => (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
-      <Card>
-        <SectionTitle icon={Database} label="Sauvegarde automatique" />
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          <InfoRow label="Dernière sauvegarde" value="Aujourd'hui à 03h00" />
-          <InfoRow label="Fréquence" value="Quotidienne" />
-          <InfoRow label="Espace utilisé" value="2.4 Go / 10 Go" />
-          <div style={{ height: 6, borderRadius: 10, background: COLORS.blueLight, marginTop: 4 }}>
-            <div style={{ height: 6, borderRadius: 10, background: GRADIENTS.secondary, width: '24%' }} />
-          </div>
-        </div>
-      </Card>
-      <Card>
-        <SectionTitle icon={Database} label="Export de données" />
-        <p style={{ fontSize: 12, color: COLORS.gray, marginBottom: 14, lineHeight: 1.6 }}>
-          Téléchargez une copie complète de vos données. Le fichier sera prêt dans quelques minutes.
-        </p>
-        <div style={{ display: 'flex', gap: 10 }}>
-          <ActionButton gradient={GRADIENTS.primary} icon={Database}>
-            Exporter en CSV
-          </ActionButton>
-          <ActionButton gradient={GRADIENTS.secondary} icon={Database}>
-            Exporter en JSON
-          </ActionButton>
-        </div>
-      </Card>
-    </div>
-  );
-
-  const renderConfidentialite = () => (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
-      <Card>
-        <SectionTitle icon={Shield} label="Paramètres de confidentialité" />
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          <ToggleRow
-            title="Partage de données analytiques"
-            description="Permettre le partage anonyme de données pour améliorer le service"
-            checked={formData.dataAnalytics}
-            onChange={(v) => update('dataAnalytics', v)}
-          />
-          <ToggleRow
-            title="Publicité personnalisée"
-            description="Permettre les publicités basées sur votre activité"
-            checked={formData.personalizedAds}
-            onChange={(v) => update('personalizedAds', v)}
-          />
-        </div>
-      </Card>
-
-      <Card>
-        <SectionTitle icon={Shield} label="Export de données personnelles" />
-        <p style={{ fontSize: 12, color: COLORS.gray, marginBottom: 14, lineHeight: 1.6 }}>
-          Vous pouvez demander une exportation de toutes vos données personnelles stockées dans notre système.
-        </p>
-        <ActionButton gradient={GRADIENTS.warning} icon={Shield}>
-          Exporter mes données
-        </ActionButton>
-      </Card>
-    </div>
-  );
-
-  const renderApropos = () => (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
-      {/* App identity card */}
-      <div style={{
-        borderRadius: 16, background: GRADIENTS.dark, overflow: 'hidden',
-      }}>
-        <GradientStripe height={3} />
-        <div style={{ padding: 24 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 16, marginBottom: 20 }}>
-            <div style={{
-              width: 60, height: 60, borderRadius: 14,
-              background: GRADIENTS.primary,
-              display: 'flex', alignItems: 'center', justifyContent: 'center',
-            }}>
-              <span style={{ color: COLORS.white, fontWeight: 700, fontSize: 20 }}>LT</span>
-            </div>
-            <div>
-              <h3 style={{ fontSize: 20, fontWeight: 700, color: COLORS.white }}>LanfiaTech</h3>
-              <span style={{
-                fontSize: 11, padding: '3px 10px', borderRadius: 20,
-                background: 'rgba(79,179,232,0.18)', color: COLORS.blueLight,
-                fontWeight: 700, border: `1px solid rgba(79,179,232,0.3)`,
-              }}>Version 1.0.0</span>
-            </div>
-          </div>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10 }}>
-            {[
-              { label: 'Utilisateurs', value: '1,200+' },
-              { label: 'Distributeurs', value: '450+' },
-              { label: 'Uptime', value: '99.9%' },
-            ].map(({ label, value }) => (
-              <div key={label} style={{
-                background: 'rgba(79,179,232,0.10)', borderRadius: 10,
-                padding: '12px 14px', textAlign: 'center',
-              }}>
-                <p style={{ fontSize: 20, fontWeight: 700, color: COLORS.white }}>{value}</p>
-                <p style={{ fontSize: 10, color: 'rgba(200,230,248,0.60)', fontWeight: 600 }}>{label}</p>
-              </div>
-            ))}
-          </div>
-        </div>
-      </div>
-
-      <Card>
-        <SectionTitle icon={Info} label="À propos de LanfiaTech" />
-        <p style={{ fontSize: 13, color: COLORS.gray, lineHeight: 1.7, marginBottom: 16 }}>
-          LanfiaTech est une plateforme de gestion complète pour les points de vente et distributeurs en Afrique.
-          Notre mission est de digitaliser et simplifier la gestion des petites et moyennes entreprises.
-        </p>
-        <div style={{ display: 'flex', gap: 10 }}>
-          <button style={{
-            padding: '8px 16px', borderRadius: 9,
-            border: `1px solid ${COLORS.blueLight}`,
-            background: 'transparent', color: COLORS.blueDark,
-            fontSize: 12, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit',
-          }}>Conditions d'utilisation</button>
-          <button style={{
-            padding: '8px 16px', borderRadius: 9,
-            border: `1px solid ${COLORS.blueLight}`,
-            background: 'transparent', color: COLORS.blueDark,
-            fontSize: 12, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit',
-          }}>Politique de confidentialité</button>
-        </div>
-      </Card>
-
-      <Card>
-        <SectionTitle icon={Info} label="Support" />
-        <p style={{ fontSize: 12, color: COLORS.gray, marginBottom: 14, lineHeight: 1.6 }}>
-          Pour toute question ou problème, notre équipe est disponible 24h/24.
-        </p>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          <InfoRow label="Email support" value="support@lanfiatech.com" />
-          <InfoRow label="Téléphone" value="+225 XX XX XX XX" />
-          <InfoRow label="Horaires" value="Lun–Ven · 8h–18h" />
-        </div>
-        <div style={{ marginTop: 14 }}>
-          <ActionButton gradient={GRADIENTS.primary} icon={Info}>
-            Contacter le support
-          </ActionButton>
-        </div>
-      </Card>
-    </div>
-  );
-
-  const renderSection = () => {
-    switch (activeSection) {
-      case 'compte':          return renderCompte();
-      case 'securite':        return renderSecurite();
-      case 'notifications':   return renderNotifications();
-      case 'paiement':        return renderPaiement();
-      case 'international':   return renderInternational();
-      case 'sauvegarde':      return renderSauvegarde();
-      case 'confidentialite': return renderConfidentialite();
-      case 'apropos':         return renderApropos();
-      default:
-        return (
-          <Card>
-            <p style={{ fontSize: 13, color: COLORS.gray }}>
-              Cette section est en cours de développement.
-            </p>
-          </Card>
-        );
-    }
-  };
-
-  /* ── Main render ── */
+/* ─── Petits éléments communs ─────────────────────────────── */
+function Toggle({ checked, onChange, label, hint, disabled }: {
+  checked: boolean; onChange: (v: boolean) => void; label: string; hint?: string; disabled?: boolean;
+}) {
   return (
-    <div style={{ minHeight: '100vh', background: 'linear-gradient(135deg, #F2F6FA 0%, #E8F0F5 100%)' }}>
-      <div style={{ maxWidth: 1200, margin: '0 auto', padding: '16px 20px' }}>
+    <label className="flex items-start gap-3" style={{ cursor: disabled ? "default" : "pointer", opacity: disabled ? 0.65 : 1 }}>
+      <button type="button" role="switch" aria-checked={checked} disabled={disabled} onClick={() => onChange(!checked)}
+        style={{ width: 40, height: 22, borderRadius: 11, border: "none", flexShrink: 0, position: "relative", marginTop: 1,
+          background: checked ? C.blue : C.line, cursor: disabled ? "default" : "pointer", transition: "background .15s" }}>
+        <span style={{ position: "absolute", top: 3, left: checked ? 21 : 3, width: 16, height: 16, borderRadius: 8,
+          background: "#fff", boxShadow: "0 1px 3px rgba(0,0,0,0.2)", transition: "left .15s" }} />
+      </button>
+      <span>
+        <span style={{ display: "block", fontSize: 13, fontWeight: 600, color: C.text }}>{label}</span>
+        {hint && <span style={{ display: "block", fontSize: 11, color: C.muted, marginTop: 2 }}>{hint}</span>}
+      </span>
+    </label>
+  );
+}
 
-        {/* Page header */}
-        <div style={{ marginBottom: 20 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 4 }}>
-            <div style={{ width: 4, height: 24, background: GRADIENTS.primary, borderRadius: 2 }} />
-            <h1 style={{ fontSize: 20, fontWeight: 700, color: COLORS.grayDark }}>Paramètres</h1>
-          </div>
-          <p style={{ fontSize: 12, color: COLORS.grayMuted, paddingLeft: 14, fontWeight: 500 }}>
-            Gérez votre compte, sécurité et préférences
-          </p>
-        </div>
-
-        {/* Success banner */}
-        {saveSuccess && (
-          <div style={{
-            display: 'flex', alignItems: 'center', gap: 10,
-            padding: '12px 16px', borderRadius: 12, marginBottom: 16,
-            background: GRADIENTS.success, border: `1px solid ${COLORS.greenLight}`,
-            color: COLORS.white, fontSize: 13, fontWeight: 600,
-          }}>
-            <CheckCircle size={15} style={{ flexShrink: 0 }} />
-            Paramètres mis à jour avec succès !
-            <button onClick={() => setSaveSuccess(false)}
-              style={{ marginLeft: 'auto', background: 'none', border: 'none', cursor: 'pointer' }}>
-              <X size={14} color={COLORS.white} />
-            </button>
-          </div>
-        )}
-
-        <div style={{ display: 'grid', gridTemplateColumns: '240px 1fr', gap: 20 }}>
-
-          {/* ── Sidebar ── */}
-          <div style={{
-            background: COLORS.white,
-            border: `1px solid ${COLORS.blueLight}`,
-            borderRadius: 14,
-            overflow: 'hidden',
-            height: 'fit-content',
-          }}>
-            <GradientStripe height={3} />
-            <div style={{ padding: '18px 16px 6px' }}>
-              <h2 style={{
-                fontSize: 13, fontWeight: 700, color: COLORS.grayDark,
-                textTransform: 'uppercase', letterSpacing: '0.07em',
-                display: 'flex', alignItems: 'center', gap: 7,
-              }}>
-                <Settings size={14} color={COLORS.blue} /> Paramètres
-              </h2>
-            </div>
-            <nav style={{ padding: '8px 10px 14px' }}>
-              {sections.map((section) => {
-                const Icon = section.icon;
-                const isActive = activeSection === section.id;
-                return (
-                  <button
-                    key={section.id}
-                    onClick={() => setActiveSection(section.id)}
-                    style={{
-                      width: '100%', display: 'flex', alignItems: 'center', gap: 10,
-                      padding: '10px 12px', borderRadius: 10, marginBottom: 2,
-                      border: 'none', cursor: 'pointer', fontFamily: 'inherit',
-                      background: isActive
-                        ? 'linear-gradient(135deg, rgba(102,126,234,0.12) 0%, rgba(118,75,162,0.08) 100%)'
-                        : 'transparent',
-                      color: isActive ? COLORS.blueDark : COLORS.gray,
-                      transition: 'all 0.15s',
-                      textAlign: 'left',
-                    }}
-                    onMouseEnter={(e) => {
-                      if (!isActive) (e.currentTarget as HTMLElement).style.background = COLORS.grayLight;
-                    }}
-                    onMouseLeave={(e) => {
-                      if (!isActive) (e.currentTarget as HTMLElement).style.background = 'transparent';
-                    }}
-                  >
-                    <div style={{
-                      width: 30, height: 30, borderRadius: 8, flexShrink: 0,
-                      background: isActive ? GRADIENTS.primary : COLORS.grayLight,
-                      display: 'flex', alignItems: 'center', justifyContent: 'center',
-                      transition: 'all 0.15s',
-                    }}>
-                      <Icon size={14} color={isActive ? COLORS.white : COLORS.gray} />
-                    </div>
-                    <span style={{ fontSize: 12, fontWeight: isActive ? 700 : 500 }}>
-                      {section.label}
-                    </span>
-                    {isActive && (
-                      <div style={{
-                        marginLeft: 'auto', width: 5, height: 5, borderRadius: '50%',
-                        background: GRADIENTS.primary,
-                      }} />
-                    )}
-                  </button>
-                );
-              })}
-            </nav>
-
-            {/* User mini card */}
-            <div style={{
-              margin: '0 10px 14px',
-              padding: '12px 14px', borderRadius: 12,
-              background: GRADIENTS.dark,
-              border: `1px solid ${COLORS.blueLight}`,
-            }}>
-              <GradientStripe height={2} />
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 10 }}>
-                <div style={{
-                  width: 36, height: 36, borderRadius: 9, flexShrink: 0,
-                  background: GRADIENTS.primary,
-                  display: 'flex', alignItems: 'center', justifyContent: 'center',
-                }}>
-                  <span style={{ color: COLORS.white, fontWeight: 700, fontSize: 12 }}>
-                    {(user?.email || 'U').substring(0, 2).toUpperCase()}
-                  </span>
-                </div>
-                <div>
-                  <p style={{ fontSize: 12, fontWeight: 700, color: COLORS.white }}>
-                    {user?.username || 'Utilisateur'}
-                  </p>
-                  <p style={{ fontSize: 10, color: 'rgba(200,230,248,0.65)', fontWeight: 500 }}>
-                    {user?.email || '—'}
-                  </p>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* ── Content ── */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-            {renderSection()}
-
-            {/* Save bar */}
-            {showSaveBar && (
-              <div style={{
-                display: 'flex', justifyContent: 'flex-end', gap: 10,
-                padding: '14px 20px', borderRadius: 14,
-                background: COLORS.white,
-                border: `1px solid ${COLORS.blueLight}`,
-              }}>
-                <button
-                  style={{
-                    padding: '9px 18px', borderRadius: 9,
-                    border: `1px solid ${COLORS.blueLight}`,
-                    background: COLORS.grayLight, color: COLORS.grayDark,
-                    fontSize: 12, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit',
-                  }}
-                >
-                  Annuler
-                </button>
-                <button
-                  onClick={handleSubmit}
-                  disabled={isLoading}
-                  style={{
-                    display: 'inline-flex', alignItems: 'center', gap: 7,
-                    padding: '9px 20px', borderRadius: 9,
-                    background: isLoading ? COLORS.blueLight : GRADIENTS.primary,
-                    color: COLORS.white, fontSize: 12, fontWeight: 700,
-                    border: 'none', cursor: isLoading ? 'not-allowed' : 'pointer',
-                    fontFamily: 'inherit', transition: 'transform 0.15s',
-                  }}
-                  onMouseEnter={(e) => { if (!isLoading) (e.currentTarget as HTMLElement).style.transform = 'scale(1.02)'; }}
-                  onMouseLeave={(e) => { (e.currentTarget as HTMLElement).style.transform = 'scale(1)'; }}
-                >
-                  {isLoading
-                    ? <><Loader2 size={13} className="animate-spin" /> Enregistrement...</>
-                    : <><Save size={13} /> Enregistrer les modifications</>}
-                </button>
-              </div>
-            )}
-          </div>
-        </div>
-      </div>
+function SaveBar({ busy, saved, onSave, disabled, note }: {
+  busy: boolean; saved: boolean; onSave: () => void; disabled?: boolean; note?: React.ReactNode;
+}) {
+  return (
+    <div className="flex flex-wrap items-center justify-end gap-3" style={{ marginTop: 14 }}>
+      {note && <span style={{ fontSize: 11, color: C.muted, marginRight: "auto" }}>{note}</span>}
+      {saved && <span className="flex items-center gap-1" style={{ fontSize: 12, fontWeight: 700, color: C.green }}>
+        <CheckCircle2 size={14} /> Enregistré</span>}
+      <button onClick={onSave} disabled={busy || disabled} style={{ ...btn(C.blue), opacity: busy || disabled ? 0.6 : 1 }}>
+        <Save size={13} /> {busy ? "Enregistrement…" : "Enregistrer"}
+      </button>
     </div>
   );
-};
+}
 
-export default ParametresManagement;
+/** Enregistrement avec état « en cours / enregistré / erreur ». */
+function useSaver() {
+  const [busy, setBusy] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const run = async (fn: () => Promise<void>) => {
+    setBusy(true); setError(null); setSaved(false);
+    try { await fn(); setSaved(true); setTimeout(() => setSaved(false), 2500); }
+    catch (e: any) { setError(e.message); }
+    finally { setBusy(false); }
+  };
+  return { busy, saved, error, setError, run };
+}
+
+const grid2: React.CSSProperties = { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: 14 };
+
+/* ─── Mon compte ──────────────────────────────────────────── */
+function AccountSection() {
+  const { user, setCurrentUser } = useAuth();
+  const [form, setForm] = useState({ first_name: "", last_name: "", email: "", phone: "", location: "" });
+  const s = useSaver();
+  const avatar = useSaver();
+
+  useEffect(() => {
+    if (!user) return;
+    setForm({ first_name: user.first_name || "", last_name: user.last_name || "", email: user.email || "",
+      phone: user.profile?.phone || "", location: user.profile?.location || "" });
+  }, [user]);
+
+  const set = (k: keyof typeof form) => (e: React.ChangeEvent<HTMLInputElement>) => setForm((f) => ({ ...f, [k]: e.target.value }));
+  const save = () => s.run(async () => setCurrentUser(await apiSend<AuthUser>("patch", "/me/", form)));
+  const upload = (file: File) => avatar.run(async () => {
+    const data = new FormData();
+    data.append("avatar", file);
+    setCurrentUser(await apiSend<AuthUser>("post", "/me/avatar/", data, true));
+  });
+  const initials = ((user?.first_name?.[0] || "") + (user?.last_name?.[0] || "") || user?.username?.slice(0, 2) || "?").toUpperCase();
+
+  return (
+    <div className="flex flex-col gap-4">
+      <Panel icon={User} title="Informations du compte">
+        <ErrorBox message={s.error} onClose={() => s.setError(null)} />
+        <div style={grid2}>
+          <Field label="Identifiant"><input style={{ ...inputStyle, background: C.surface }} value={user?.username || ""} readOnly /></Field>
+          <Field label="Rôle"><input style={{ ...inputStyle, background: C.surface }} readOnly
+            value={user?.is_superuser ? "Administrateur" : user?.profile?.role?.name || "—"} /></Field>
+          <Field label="Prénom"><input style={inputStyle} value={form.first_name} onChange={set("first_name")} /></Field>
+          <Field label="Nom"><input style={inputStyle} value={form.last_name} onChange={set("last_name")} /></Field>
+          <Field label="E-mail"><input style={inputStyle} type="email" value={form.email} onChange={set("email")} /></Field>
+          <Field label="Téléphone"><input style={inputStyle} value={form.phone} onChange={set("phone")} placeholder="07 00 00 00 00" /></Field>
+          <Field label="Localisation"><input style={inputStyle} value={form.location} onChange={set("location")} placeholder="Abidjan, Cocody" /></Field>
+        </div>
+        <SaveBar busy={s.busy} saved={s.saved} onSave={save} />
+      </Panel>
+
+      <Panel icon={Camera} title="Photo de profil">
+        <ErrorBox message={avatar.error} onClose={() => avatar.setError(null)} />
+        <div className="flex flex-wrap items-center gap-4">
+          <div style={{ width: 72, height: 72, borderRadius: 16, background: C.pale, overflow: "hidden", display: "grid",
+            placeItems: "center", color: C.blueD, fontWeight: 800, fontSize: 22, border: `1px solid ${C.lineL}` }}>
+            {user?.profile?.avatar
+              ? <img src={user.profile.avatar} alt="Photo de profil" style={{ width: "100%", height: "100%", objectFit: "cover" }} />
+              : initials}
+          </div>
+          <div>
+            <label style={{ ...btnGhost, cursor: "pointer" }}>
+              <Camera size={13} /> {avatar.busy ? "Envoi…" : "Changer la photo"}
+              <input type="file" accept="image/*" hidden onChange={(e) => e.target.files?.[0] && upload(e.target.files[0])} />
+            </label>
+            <p style={{ fontSize: 11, color: C.muted, marginTop: 6 }}>JPEG ou PNG, 3 Mo au plus.</p>
+            {avatar.saved && <p style={{ fontSize: 12, fontWeight: 700, color: C.green }}>Photo mise à jour</p>}
+          </div>
+        </div>
+      </Panel>
+    </div>
+  );
+}
+
+/* ─── Sécurité ────────────────────────────────────────────── */
+function SecuritySection() {
+  const [form, setForm] = useState({ current_password: "", new_password: "", confirm_password: "" });
+  const s = useSaver();
+  const set = (k: keyof typeof form) => (e: React.ChangeEvent<HTMLInputElement>) => setForm((f) => ({ ...f, [k]: e.target.value }));
+  const save = () => s.run(async () => {
+    await apiSend("post", "/me/password/", form);
+    setForm({ current_password: "", new_password: "", confirm_password: "" });
+  });
+  const ready = form.current_password && form.new_password && form.confirm_password;
+  return (
+    <Panel icon={Lock} title="Changer le mot de passe">
+      <ErrorBox message={s.error} onClose={() => s.setError(null)} />
+      <div style={grid2}>
+        <Field label="Mot de passe actuel">
+          <input style={inputStyle} type="password" autoComplete="current-password" value={form.current_password} onChange={set("current_password")} />
+        </Field>
+        <Field label="Nouveau mot de passe" hint="8 caractères au moins, pas uniquement des chiffres, différent de votre identifiant.">
+          <input style={inputStyle} type="password" autoComplete="new-password" value={form.new_password} onChange={set("new_password")} />
+        </Field>
+        <Field label="Confirmer le nouveau mot de passe">
+          <input style={inputStyle} type="password" autoComplete="new-password" value={form.confirm_password} onChange={set("confirm_password")} />
+        </Field>
+      </div>
+      <SaveBar busy={s.busy} saved={s.saved} onSave={save} disabled={!ready}
+        note="Votre session reste ouverte ; les autres appareils devront se reconnecter à l'expiration de leur session." />
+    </Panel>
+  );
+}
+
+/* ─── Notifications & affichage ───────────────────────────── */
+function PreferencesSection() {
+  const [prefs, setPrefs] = useState<Preferences | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const s = useSaver();
+  useEffect(() => { apiGet<Preferences>("/me/preferences/").then(setPrefs).catch((e) => setLoadError(e.message)); }, []);
+  if (loadError) return <ErrorBox message={loadError} />;
+  if (!prefs) return <Loading />;
+  const set = <K extends keyof Preferences>(k: K, v: Preferences[K]) => setPrefs((p) => (p ? { ...p, [k]: v } : p));
+  const save = () => s.run(async () => setPrefs(await apiSend<Preferences>("patch", "/me/preferences/", prefs)));
+  return (
+    <div className="flex flex-col gap-4">
+      <ErrorBox message={s.error} onClose={() => s.setError(null)} />
+      <div style={grid2}>
+        <Panel icon={Bell} title="Canaux de notification">
+          <div className="flex flex-col gap-4">
+            <Toggle checked={prefs.notify_email} onChange={(v) => set("notify_email", v)} label="E-mail" hint="Récapitulatifs et alertes importantes" />
+            <Toggle checked={prefs.notify_sms} onChange={(v) => set("notify_sms", v)} label="SMS" hint="Alertes urgentes uniquement" />
+            <Toggle checked={prefs.notify_push} onChange={(v) => set("notify_push", v)} label="Dans le tableau de bord" hint="Cloche en haut de l'écran" />
+          </div>
+        </Panel>
+        <Panel icon={ShieldCheck} title="Alertes métier">
+          <div className="flex flex-col gap-4">
+            <Toggle checked={prefs.alert_stock_out} onChange={(v) => set("alert_stock_out", v)} label="Ruptures constatées" hint="Relevées lors des visites terrain" />
+            <Toggle checked={prefs.alert_low_stock} onChange={(v) => set("alert_low_stock", v)} label="Stock faible" hint="Vendeurs-livreurs et distributeurs" />
+            <Toggle checked={prefs.alert_late_payment} onChange={(v) => set("alert_late_payment", v)} label="Retards de remboursement" hint="Crédit boutique et financement de stock" />
+          </div>
+        </Panel>
+      </div>
+      <Panel icon={Settings} title="Affichage">
+        <div style={grid2}>
+          <Field label="Langue">
+            <Select style={inputStyle} value={prefs.language} onChange={(e) => set("language", e.target.value)}>
+              <option value="fr">Français</option><option value="en">English</option>
+            </Select>
+          </Field>
+          <Field label="Format des dates">
+            <Select style={inputStyle} value={prefs.date_format} onChange={(e) => set("date_format", e.target.value)}>
+              <option value="dd/mm/yyyy">31/12/2026</option><option value="yyyy-mm-dd">2026-12-31</option>
+              <option value="d mmm yyyy">31 déc. 2026</option>
+            </Select>
+          </Field>
+        </div>
+        <SaveBar busy={s.busy} saved={s.saved} onSave={save} />
+      </Panel>
+    </div>
+  );
+}
+
+/* ─── Plateforme ──────────────────────────────────────────── */
+function PlatformSection() {
+  const [data, setData] = useState<Platform | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const s = useSaver();
+  useEffect(() => { apiGet<Platform>("/configuration/").then(setData).catch((e) => setLoadError(e.message)); }, []);
+  if (loadError) return <ErrorBox message={loadError} />;
+  if (!data) return <Loading />;
+  const ro = !data.can_edit;
+  const set = <K extends keyof Platform>(k: K, v: Platform[K]) => setData((d) => (d ? { ...d, [k]: v } : d));
+  const num = (k: keyof Platform) => (e: React.ChangeEvent<HTMLInputElement>) => set(k, Number(e.target.value) as any);
+  const text = (k: keyof Platform) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => set(k, e.target.value as any);
+  const field = { ...inputStyle, ...(ro ? { background: C.surface } : {}) };
+  const save = () => s.run(async () => {
+    // Seuls les champs modifiables sont envoyés (les autres sont calculés par le serveur).
+    const editable: (keyof Platform)[] = ["organization_name", "support_email", "support_phone", "default_language", "timezone",
+      "currency", "visit_geofence_m", "freshness_days", "payment_provider", "credit_term_days", "require_consent_for_sharing",
+      "data_retention_days"];
+    setData(await apiSend<Platform>("patch", "/configuration/", Object.fromEntries(editable.map((k) => [k, data[k]]))));
+  });
+  return (
+    <div className="flex flex-col gap-4">
+      {ro && <div className="rounded-xl p-3" style={{ background: C.pale, color: C.sub, fontSize: 12 }}>
+        Lecture seule : ces réglages s&apos;appliquent à toute la plateforme et ne peuvent être modifiés que par l&apos;équipe LanfiaLink.</div>}
+      <ErrorBox message={s.error} onClose={() => s.setError(null)} />
+      <div style={grid2}>
+        <Panel icon={Building2} title="Organisation">
+          <div className="flex flex-col gap-3">
+            <Field label="Nom affiché"><input style={field} readOnly={ro} value={data.organization_name} onChange={text("organization_name")} /></Field>
+            <Field label="E-mail du support"><input style={field} readOnly={ro} type="email" value={data.support_email} onChange={text("support_email")} /></Field>
+            <Field label="Téléphone du support"><input style={field} readOnly={ro} value={data.support_phone} onChange={text("support_phone")} /></Field>
+          </div>
+        </Panel>
+        <Panel icon={Settings} title="International">
+          <div className="flex flex-col gap-3">
+            <Field label="Langue par défaut">
+              <Select style={field} disabled={ro} value={data.default_language} onChange={text("default_language")}>
+                <option value="fr">Français</option><option value="en">English</option>
+              </Select>
+            </Field>
+            <Field label="Fuseau horaire">
+              <Select style={field} disabled={ro} value={data.timezone} onChange={text("timezone")}>
+                {["Africa/Abidjan", "Africa/Dakar", "Africa/Bamako", "Africa/Ouagadougou", "Africa/Lome", "Africa/Porto-Novo", "Africa/Niamey"]
+                  .map((tz) => <option key={tz} value={tz}>{tz.replace("Africa/", "").replace("_", " ")}</option>)}
+              </Select>
+            </Field>
+            <Field label="Devise">
+              <Select style={field} disabled={ro} value={data.currency} onChange={text("currency")}>
+                <option value="XOF">Franc CFA (FCFA)</option><option value="EUR">Euro</option><option value="USD">Dollar US</option>
+              </Select>
+            </Field>
+          </div>
+        </Panel>
+        <Panel icon={ShieldCheck} title="Terrain et qualité des données">
+          <div className="flex flex-col gap-3">
+            <Field label="Rayon de preuve GPS des visites (mètres)" hint="Une visite plus éloignée de la boutique est enregistrée sans valeur de preuve.">
+              <input style={field} readOnly={ro} type="number" min={10} max={1000} value={data.visit_geofence_m} onChange={num("visit_geofence_m")} />
+            </Field>
+            <Field label="Fraîcheur des fiches (jours)" hint="Au-delà, la fiche est signalée « à re-vérifier » (Fiabilité des fiches, score des points de vente).">
+              <input style={field} readOnly={ro} type="number" min={7} max={730} value={data.freshness_days} onChange={num("freshness_days")} />
+            </Field>
+          </div>
+        </Panel>
+        <Panel icon={Database} title="Paiement et crédit">
+          <div className="flex flex-col gap-3">
+            <Field label="Partenaire de paiement par défaut" hint="Seuls les partenaires raccordés à la plateforme sont proposés.">
+              <Select style={field} disabled={ro} value={data.payment_provider} onChange={text("payment_provider")}>
+                {data.payment_providers.map((p) => <option key={p.code} value={p.code}>{p.label}</option>)}
+              </Select>
+            </Field>
+            <Field label="Délai de remboursement du crédit boutique (jours)" hint="Proposé à l'ouverture d'une ligne de crédit.">
+              <input style={field} readOnly={ro} type="number" min={7} max={180} value={data.credit_term_days} onChange={num("credit_term_days")} />
+            </Field>
+          </div>
+        </Panel>
+        <Panel icon={Lock} title="Confidentialité">
+          <div className="flex flex-col gap-4">
+            <Toggle disabled={ro} checked={data.require_consent_for_sharing} onChange={(v) => set("require_consent_for_sharing", v)}
+              label="Exiger l'accord du commerçant" hint="L'API partenaires n'expose que les boutiques ayant donné leur accord." />
+            <Field label="Conservation des journaux (jours)">
+              <input style={field} readOnly={ro} type="number" min={90} max={3650} value={data.data_retention_days} onChange={num("data_retention_days")} />
+            </Field>
+          </div>
+        </Panel>
+      </div>
+      {!ro && <SaveBar busy={s.busy} saved={s.saved} onSave={save}
+        note={`Dernière modification : ${fmtDateTime(data.updated_at)}${data.updated_by_name ? ` par ${data.updated_by_name}` : ""}`} />}
+    </div>
+  );
+}
+
+/* ─── Sauvegarde ──────────────────────────────────────────── */
+function BackupSection() {
+  const { user } = useAuth();
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const exports = [
+    { kind: "points-de-vente", label: "Points de vente", text: "Identité, localisation, statut, accord de partage, dernière vérification" },
+    { kind: "commandes", label: "Commandes", text: "Numéro, date, point de vente, statut, montant" },
+    { kind: "utilisateurs", label: "Utilisateurs", text: "Identifiant, nom, e-mail, rôle, dernière connexion" },
+  ];
+  const run = async (kind: string) => {
+    setBusy(kind); setError(null);
+    try { await downloadFile(`/configuration/export/${kind}/`, `lanfialink-${kind}.csv`); }
+    catch (e: any) { setError(e.message); }
+    finally { setBusy(null); }
+  };
+  return (
+    <Panel icon={Database} title="Exports de sauvegarde (CSV)">
+      <p style={{ fontSize: 12, color: C.muted, marginBottom: 12 }}>
+        Fichiers lisibles dans Excel (séparateur « ; »). La sauvegarde complète de la base reste faite côté serveur.
+      </p>
+      {!user?.is_superuser && <p style={{ fontSize: 12, color: C.amberTx, background: C.amberBg, borderRadius: 10, padding: 10, marginBottom: 12 }}>
+        Exports réservés à l&apos;équipe LanfiaLink.</p>}
+      <ErrorBox message={error} onClose={() => setError(null)} />
+      <div className="flex flex-col">
+        {exports.map((x, i) => (
+          <div key={x.kind} className="flex flex-wrap items-center justify-between gap-3"
+            style={{ padding: "12px 0", borderTop: i ? `1px solid ${C.lineL}` : "none" }}>
+            <div>
+              <p style={{ fontSize: 13, fontWeight: 700, color: C.text }}>{x.label}</p>
+              <p style={{ fontSize: 11, color: C.muted }}>{x.text}</p>
+            </div>
+            <button style={{ ...btnGhost, opacity: user?.is_superuser ? 1 : 0.5 }} disabled={!user?.is_superuser || !!busy}
+              onClick={() => run(x.kind)}>
+              <Download size={13} /> {busy === x.kind ? "Préparation…" : "Exporter"}
+            </button>
+          </div>
+        ))}
+      </div>
+    </Panel>
+  );
+}
+
+/* ─── À propos ────────────────────────────────────────────── */
+function AboutSection() {
+  const [data, setData] = useState<About | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => { apiGet<About>("/configuration/about/").then(setData).catch((e) => setError(e.message)); }, []);
+  if (error) return <ErrorBox message={error} />;
+  if (!data) return <Loading />;
+  const rows: [string, React.ReactNode][] = [
+    ["Version", data.version], ["Environnement", data.environment], ["Base de données", data.database],
+    ["Dernière mise à jour du schéma", data.last_migration ? `${data.last_migration} (${fmtDateTime(data.last_migration_at)})` : "—"],
+    ["Heure du serveur", fmtDateTime(data.server_time)], ["API", API_URL],
+  ];
+  return (
+    <div className="flex flex-col gap-4">
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: 12 }}>
+        {[["Utilisateurs actifs", data.counts.users], ["Points de vente", data.counts.points_of_sale],
+          ["Avec accord de partage", data.counts.points_of_sale_with_consent], ["Commandes", data.counts.orders]].map(([l, v]) => (
+          <KpiCard key={l as string} label={l as string} value={fmt(v as number)} />
+        ))}
+      </div>
+      <Panel icon={Info} title="Installation">
+        <div className="flex flex-col">
+          {rows.map(([k, v], i) => (
+            <div key={k} className="flex flex-wrap justify-between gap-2" style={{ padding: "9px 0", borderTop: i ? `1px solid ${C.lineL}` : "none", fontSize: 13 }}>
+              <span style={{ color: C.muted }}>{k}</span><span style={{ color: C.text, fontWeight: 600 }}>{v}</span>
+            </div>
+          ))}
+        </div>
+      </Panel>
+    </div>
+  );
+}
+
+export default function ParametresManagement() {
+  const [section, setSection] = useState<Section>("compte");
+  return (
+    <div className="flex flex-col gap-4">
+      <Banner icon={Settings} kicker={navKicker("parametres")} title="Votre compte et les réglages de la plateforme"
+        text="Profil, mot de passe et préférences pour vous ; règles communes (preuve GPS, fraîcheur des données, paiement, confidentialité) pour toute la plateforme." />
+      <Tabs value={section} onChange={setSection} items={SECTIONS.map((x) => ({ value: x.value, label: x.label, icon: x.icon }))} />
+      {section === "compte" && <AccountSection />}
+      {section === "securite" && <SecuritySection />}
+      {section === "preferences" && <PreferencesSection />}
+      {section === "plateforme" && <PlatformSection />}
+      {section === "sauvegarde" && <BackupSection />}
+      {section === "apropos" && <AboutSection />}
+    </div>
+  );
+}

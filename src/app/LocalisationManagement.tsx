@@ -1,4 +1,5 @@
 "use client";
+import { API_URL } from "@/lib/config";
 // components/dashboard/LocalisationManagement.tsx
 // Découpage territorial : districts > villes > quartiers (même langage visuel que Activations et Analytiques)
 
@@ -8,18 +9,11 @@ import {
   ChevronLeft, ChevronRight, Download, ListPlus,
 } from 'lucide-react';
 import { apiService } from './ApiService';
+import { card, KpiCard, C, btn, btnGhost, thStyle, inputStyle as input } from "./ui/kit";
+import { Can, TEAM } from "./ui/rights";
+import { Select } from "./ui/inputs";
 
 /* ─── Palette ─────────────────────────────────────────────── */
-const C = {
-  blue: '#1A8FD1', blueD: '#0D6FAB', blueL: '#4FB3E8', navy: '#0D4E7A',
-  pale: '#EDF5FA', surface: '#F0F5F9', line: '#C0D4E6', lineL: '#D4E4F0',
-  text: '#0A1E2E', sub: '#2A4A62', muted: '#5A7A92',
-  green: '#0A9E7A', greenBg: '#DCF5EC', greenTx: '#044D38',
-  amber: '#D08A00', amberBg: '#FBEFD6', amberTx: '#7A4F00',
-  red: '#B03318', redBg: '#FCE4DC', redTx: '#7A2410',
-  greyBg: '#EAF0F5', greyTx: '#3A5A72', violet: '#2E4DB0', violetBg: '#D4DCFA',
-};
-
 /* ─── Types ───────────────────────────────────────────────── */
 interface District { id: number; nom: string; villes_count: number; date_creation: string }
 interface Ville { id: number; nom: string; district: number; district_nom: string; quartiers_count: number; date_creation: string }
@@ -27,7 +21,7 @@ interface Quartier { id: number; nom: string; ville: number; ville_nom: string; 
 type Tab = 'districts' | 'villes' | 'quartiers';
 
 /* ─── API ─────────────────────────────────────────────────── */
-const BASE = process.env.NEXT_PUBLIC_API_URL || 'https://api.lanfialink.com/api';
+const BASE = API_URL;
 
 async function readError(res: Response): Promise<string> {
   try {
@@ -56,7 +50,7 @@ async function remove(url: string) {
   const svc: any = apiService;
   const res: Response = typeof svc.delete === 'function'
     ? await svc.delete(url)
-    : await fetch(`${BASE}${url}`, { method: 'DELETE', headers: { Authorization: `Bearer ${localStorage.getItem('access')}` } });
+    : await fetch(`${BASE}${url}`, { method: 'DELETE', headers: { 'X-Client-App': 'dashboard', Authorization: `Bearer ${localStorage.getItem('access')}` } });
   if (!res.ok) throw new Error(await readError(res));
 }
 
@@ -67,16 +61,7 @@ const SINGULAR: Record<Tab, string> = { districts: 'district', villes: 'ville', 
 const PLURAL_CAP: Record<Tab, string> = { districts: 'Districts', villes: 'Villes', quartiers: 'Quartiers' };
 
 /* ─── Styles ──────────────────────────────────────────────── */
-const card: React.CSSProperties = { background: '#fff', border: `0.5px solid ${C.line}`, borderRadius: 16 };
-const input: React.CSSProperties = {
-  width: '100%', height: 36, borderRadius: 10, padding: '0 10px', fontSize: 13, background: '#fff',
-  border: `1.5px solid ${C.line}`, color: C.text, outline: 'none', fontFamily: 'inherit',
-};
-const btn = (bg: string, color = '#fff'): React.CSSProperties => ({
-  display: 'inline-flex', alignItems: 'center', gap: 6, padding: '8px 14px', borderRadius: 10, background: bg,
-  color, border: 'none', cursor: 'pointer', fontSize: 12, fontWeight: 600, fontFamily: 'inherit',
-});
-const btnGhost: React.CSSProperties = { ...btn('#fff', C.sub), border: `1px solid ${C.line}` };
+// Carte commune (ui/kit) : même aspect dans tous les modules.
 const CSS = `
 @keyframes loc-spin { to { transform: rotate(360deg); } }
 .loc-spin { animation: loc-spin .8s linear infinite; }
@@ -95,16 +80,7 @@ const Pill = ({ bg, tx, children, onClick, title }: { bg: string; tx: string; ch
     : <span style={style}>{children}</span>;
 };
 
-const Kpi = ({ label, value, sub, color, icon: Icon }: { label: string; value: number; sub: string; color: string; icon: React.ComponentType<any> }) => (
-  <div style={{ ...card, padding: 16 }}>
-    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-      <p style={{ fontSize: 12, color: C.muted, fontWeight: 500 }}>{label}</p>
-      <Icon size={15} style={{ color }} />
-    </div>
-    <p style={{ fontSize: 24, fontWeight: 700, color, marginTop: 4, lineHeight: 1.1 }}>{value.toLocaleString('fr-FR')}</p>
-    <p style={{ fontSize: 11, color: C.muted, marginTop: 6 }}>{sub}</p>
-  </div>
-);
+const Kpi = KpiCard;
 
 const Field = ({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) => (
   <label style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
@@ -205,13 +181,16 @@ const LocalisationManagement = () => {
 
   const columns = useMemo(() => {
     const iconBox = (Icon: React.ComponentType<any>) => (
-      <span style={{ width: 32, height: 32, borderRadius: 9, background: '#D6EAF6', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+      <span style={{ width: 32, height: 32, borderRadius: 9, background: 'var(--lf-tint,#D6EAF6)', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
         <Icon size={14} style={{ color: C.blueD }} />
       </span>
     );
-    const nameCell = (Icon: React.ComponentType<any>) => (r: any) => (
-      <span style={{ display: 'flex', alignItems: 'center', gap: 10, fontWeight: 600, color: C.text }}>{iconBox(Icon)}{r.nom}</span>
-    );
+    const nameCell = (Icon: React.ComponentType<any>) => {
+      const NameCell = (r: any) => (
+        <span style={{ display: 'flex', alignItems: 'center', gap: 10, fontWeight: 600, color: C.text }}>{iconBox(Icon)}{r.nom}</span>
+      );
+      return NameCell;
+    };
     const date = { key: 'date_creation', label: 'Créé le', sort: (r: any) => r.date_creation || '', render: (r: any) => <span style={{ fontSize: 12, color: C.muted }}>{fmtDate(r.date_creation)}</span> };
     if (tab === 'districts') return [
       { key: 'nom', label: 'District', sort: (r: any) => norm(r.nom), render: nameCell(Globe) },
@@ -376,14 +355,14 @@ const LocalisationManagement = () => {
         <div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
             <MapPin size={16} style={{ color: C.blueL }} />
-            <span style={{ color: 'rgba(200,230,248,.9)', fontSize: 12, fontWeight: 600 }}>LanfiaLink Découpage</span>
+            <span style={{ color: 'rgba(200,230,248,.9)', fontSize: 12, fontWeight: 600 }}>Administration · Zones géographiques</span>
           </div>
           <p style={{ color: '#fff', fontSize: 16, fontWeight: 700 }}>Organiser le territoire : districts, villes et quartiers</p>
           <p style={{ color: 'rgba(200,230,248,.85)', fontSize: 12, marginTop: 6, maxWidth: 560 }}>
             Ce découpage structure les zones, les tournées et les campagnes. Les points de vente déjà recensés gardent leurs libellés si vous modifiez un nom ici.
           </p>
         </div>
-        <button onClick={openCreate} style={btn(C.blue)}><Plus size={14} /> Ajouter un {SINGULAR[tab]}</button>
+        <Can module={TEAM} action="create"><button onClick={openCreate} style={btn(C.blue)}><Plus size={14} /> Ajouter un {SINGULAR[tab]}</button></Can>
       </div>
 
       {error && (
@@ -398,7 +377,7 @@ const LocalisationManagement = () => {
         <Kpi label="Districts" value={districts.length} sub={emptyDistricts ? `${emptyDistricts} sans ville` : 'Tous contiennent des villes'} color={C.blueD} icon={Globe} />
         <Kpi label="Villes" value={villes.length} sub={`Sur ${districts.length} district${districts.length > 1 ? 's' : ''}`} color={C.violet} icon={Building2} />
         <Kpi label="Quartiers" value={quartiers.length} sub={`Sur ${villes.length} ville${villes.length > 1 ? 's' : ''}`} color={C.green} icon={MapPin} />
-        <Kpi label="Villes sans quartier" value={emptyVilles} sub={emptyVilles ? 'À compléter pour localiser les PDV' : 'Découpage complet'} color={emptyVilles ? C.amber : C.green} icon={AlertTriangle} />
+        <Kpi label="Villes sans quartier" value={emptyVilles} sub={emptyVilles ? 'À compléter pour localiser les PDV' : 'Toutes les villes ont leurs quartiers'} color={emptyVilles ? C.amber : C.green} icon={AlertTriangle} />
       </div>
 
       {/* Onglets */}
@@ -420,16 +399,16 @@ const LocalisationManagement = () => {
             <input aria-label={`Rechercher un ${SINGULAR[tab]}`} placeholder={`Rechercher un ${SINGULAR[tab]}…`} value={search} onChange={(e) => setSearch(e.target.value)} style={{ ...input, paddingLeft: 30 }} />
           </div>
           {tab !== 'districts' && (
-            <select aria-label="Filtrer par district" value={districtFilter} onChange={(e) => { setDistrictFilter(e.target.value); setVilleFilter(''); }} style={{ ...input, width: 'auto', minWidth: 170 }}>
+            <Select aria-label="Filtrer par district" value={districtFilter} onChange={(e) => { setDistrictFilter(e.target.value); setVilleFilter(''); }} style={{ ...input, width: 'auto', minWidth: 170 }}>
               <option value="">Tous les districts</option>
               {districts.map((d) => <option key={d.id} value={d.id}>{d.nom}</option>)}
-            </select>
+            </Select>
           )}
           {tab === 'quartiers' && (
-            <select aria-label="Filtrer par ville" value={villeFilter} onChange={(e) => setVilleFilter(e.target.value)} style={{ ...input, width: 'auto', minWidth: 170 }}>
+            <Select aria-label="Filtrer par ville" value={villeFilter} onChange={(e) => setVilleFilter(e.target.value)} style={{ ...input, width: 'auto', minWidth: 170 }}>
               <option value="">Toutes les villes</option>
               {villeOptions.map((v) => <option key={v.id} value={v.id}>{v.nom}</option>)}
-            </select>
+            </Select>
           )}
           {canFilterEmpty && (
             <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: C.sub, cursor: 'pointer' }}>
@@ -439,9 +418,9 @@ const LocalisationManagement = () => {
           )}
           <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 10 }}>
             <span style={{ fontSize: 11, color: C.muted, fontWeight: 600 }}>{rows.length} résultat{rows.length > 1 ? 's' : ''}</span>
-            <select aria-label="Lignes par page" value={perPage} onChange={(e) => setPerPage(Number(e.target.value))} style={{ ...input, height: 30, width: 'auto', fontSize: 11 }}>
+            <Select aria-label="Lignes par page" value={perPage} onChange={(e) => setPerPage(Number(e.target.value))} style={{ ...input, height: 30, width: 'auto', fontSize: 11 }}>
               {[10, 20, 50].map((n) => <option key={n} value={n}>{n} / page</option>)}
-            </select>
+            </Select>
             <button onClick={exportCsv} disabled={rows.length === 0} style={{ ...btnGhost, padding: '5px 10px' }}><Download size={12} /> CSV</button>
           </div>
         </div>
@@ -455,7 +434,7 @@ const LocalisationManagement = () => {
             <p style={{ fontSize: 12, color: C.muted, marginBottom: 14 }}>
               {(tab === 'districts' ? districts : tab === 'villes' ? villes : quartiers).length === 0 ? `Ajoutez votre premier ${SINGULAR[tab]} pour structurer le territoire.` : 'Modifiez la recherche ou les filtres.'}
             </p>
-            <button onClick={openCreate} style={btn(C.blue)}><Plus size={13} /> Ajouter un {SINGULAR[tab]}</button>
+            <Can module={TEAM} action="create"><button onClick={openCreate} style={btn(C.blue)}><Plus size={13} /> Ajouter un {SINGULAR[tab]}</button></Can>
           </div>
         ) : (
           <div style={{ overflowX: 'auto' }}>
@@ -465,11 +444,11 @@ const LocalisationManagement = () => {
                   {columns.map((c) => (
                     <th key={c.key} className="loc-th" onClick={() => { if (sortKey === c.key) setAsc((a) => !a); else { setSortKey(c.key); setAsc(true); } }}
                       aria-sort={sortKey === c.key ? (asc ? 'ascending' : 'descending') : undefined}
-                      style={{ padding: '0 12px 10px 0', textAlign: 'left', fontSize: 11, fontWeight: 700, color: sortKey === c.key ? C.blueD : C.muted, whiteSpace: 'nowrap' }}>
+                      style={{ ...thStyle, textAlign: 'left', color: sortKey === c.key ? C.blueD : C.muted }}>
                       {c.label}{sortKey === c.key && (asc ? ' ↑' : ' ↓')}
                     </th>
                   ))}
-                  <th style={{ padding: '0 0 10px', textAlign: 'right', fontSize: 11, fontWeight: 700, color: C.muted }}>Actions</th>
+                  <th style={{ ...thStyle, textAlign: 'right' }}>Actions</th>
                 </tr>
               </thead>
               <tbody>
@@ -477,8 +456,8 @@ const LocalisationManagement = () => {
                   <tr key={r.id} className="loc-row" style={{ borderBottom: `1px solid ${C.surface}` }}>
                     {columns.map((c) => <td key={c.key} style={{ padding: '10px 12px 10px 0' }}>{c.render(r)}</td>)}
                     <td style={{ padding: '10px 0', textAlign: 'right', whiteSpace: 'nowrap' }}>
-                      <button className="loc-icon" onClick={() => openEdit(r)} aria-label={`Modifier ${r.nom}`} title="Modifier" style={{ padding: 7, borderRadius: 8, background: 'transparent', border: 'none', cursor: 'pointer' }}><Pencil size={14} style={{ color: C.blue }} /></button>
-                      <button className="loc-icon" onClick={() => { setToDelete(r); setDeleteError(null); }} aria-label={`Supprimer ${r.nom}`} title="Supprimer" style={{ padding: 7, borderRadius: 8, background: 'transparent', border: 'none', cursor: 'pointer' }}><Trash2 size={14} style={{ color: C.red }} /></button>
+                      <Can module={TEAM} action="update"><button className="loc-icon" onClick={() => openEdit(r)} aria-label={`Modifier ${r.nom}`} title="Modifier" style={{ padding: 7, borderRadius: 8, background: 'transparent', border: 'none', cursor: 'pointer' }}><Pencil size={14} style={{ color: C.blue }} /></button></Can>
+                      <Can module={TEAM} action="update"><button className="loc-icon" onClick={() => { setToDelete(r); setDeleteError(null); }} aria-label={`Supprimer ${r.nom}`} title="Supprimer" style={{ padding: 7, borderRadius: 8, background: 'transparent', border: 'none', cursor: 'pointer' }}><Trash2 size={14} style={{ color: C.red }} /></button></Can>
                     </td>
                   </tr>
                 ))}
@@ -515,18 +494,18 @@ const LocalisationManagement = () => {
 
             {tab === 'villes' && (
               <Field label="District">
-                <select style={input} value={parent} onChange={(e) => setParent(e.target.value)} required>
+                <Select style={input} value={parent} onChange={(e) => setParent(e.target.value)} required>
                   <option value="">Choisir un district…</option>
                   {districts.map((d) => <option key={d.id} value={d.id}>{d.nom}</option>)}
-                </select>
+                </Select>
               </Field>
             )}
             {tab === 'quartiers' && (
               <Field label="Ville">
-                <select style={input} value={parent} onChange={(e) => setParent(e.target.value)} required>
+                <Select style={input} value={parent} onChange={(e) => setParent(e.target.value)} required>
                   <option value="">Choisir une ville…</option>
                   {villes.map((v) => <option key={v.id} value={v.id}>{v.nom} · {v.district_nom}</option>)}
-                </select>
+                </Select>
               </Field>
             )}
 

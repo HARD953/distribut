@@ -13,10 +13,10 @@
 // NB : le Merchant ID et le journal sont ici CALCULÉS côté client à partir des champs existants.
 // Pour un vrai journal immuable, il faudra les persister côté Django (voir notes en bas de fichier).
 
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
+import { apiGet, P as C, thStyle, card, usePagination } from "./ui/kit";
 import {
-  Fingerprint, Network, ShieldCheck, Copy, Download, Search, CheckCircle2,
-  AlertTriangle, Clock, Phone, Camera, MapPin, Users, Layers3, FileJson, X,
+  Fingerprint, Network, Copy, Download, Search,   AlertTriangle, Phone, Camera, MapPin,   FileJson, X,
 } from "lucide-react";
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -24,6 +24,8 @@ import {
 // ─────────────────────────────────────────────────────────────────────────────
 export interface MerchantInput {
   id: number;
+  /** Merchant ID attribué par le serveur (ex. LL-CI-0000042). */
+  merchant_id?: string;
   name: string;
   commune: string;
   quartier: string;
@@ -62,17 +64,12 @@ interface MerchantGraphViewProps {
 // ─────────────────────────────────────────────────────────────────────────────
 // Palette locale (alignée sur le dashboard)
 // ─────────────────────────────────────────────────────────────────────────────
-const C = {
-  navy: "#0A1E2E", blue: "#1A8FD1", blueD: "#0D6FAB", blueL: "#4FB3E8",
-  pale: "#EDF5FA", surface: "#F0F5F9", warm: "#C0D4E6", warmL: "#D4E4F0",
-  text: "#0A1E2E", textSub: "#2A4A62", muted: "#5A7A92", mutedD: "#1A4A6A",
-  green: "#10B981", orange: "#F59E0B", purple: "#8B5CF6", pink: "#EC4899",
-  teal: "#14B8A6", red: "#EF4444",
-};
-
 const OP_COLORS: Record<string, string> = {
   moov: "#00A651", orange: "#FF6600", mtn: "#FFCC00", wave: "#1DC4E9",
 };
+// Fond des nœuds opérateur : celui de leur logo
+const OP_NODE_BG: Record<string, string> = { moov: "#FFFFFF", orange: "#FF7900", mtn: "#FFCB05", wave: "#1DC4FF" };
+const OP_LOGO_SRC: Record<string, string> = { moov: "/operators/moov.png", orange: "/operators/orange.svg", mtn: "/operators/mtn.svg", wave: "/operators/wave.png" };
 const OP_LABELS: Record<string, string> = {
   moov: "Moov", orange: "Orange", mtn: "MTN", wave: "Wave",
 };
@@ -120,6 +117,11 @@ const B36 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
  * (jamais du téléphone, de l'agent, de la campagne ou du client entreprise).
  * Format : LNF-CI-0000123-K  (K = caractère de contrôle base 36)
  */
+/** Identifiant affiché : celui du serveur s'il est connu, sinon un identifiant provisoire calculé. */
+export function merchantIdOf(p: { id: number; merchant_id?: string }): string {
+  return p.merchant_id || buildMerchantId(p.id);
+}
+
 export function buildMerchantId(pdvId: number): string {
   const body = String(pdvId).padStart(7, "0");
   let sum = 0;
@@ -239,6 +241,12 @@ interface MerchantEvent {
   type: string; label: string; date: string; actor: string; color: string;
 }
 
+const EVENT_COLORS: Record<string, string> = {
+  recensement: C.blue, mise_a_jour: C.teal, visite: C.green, disponibilite: C.orange, commande: C.purple,
+  paiement: C.green, activation: C.pink, litige: C.orange, financement: C.purple, conformite: C.teal,
+  doublon: C.orange, consentement: C.teal,
+};
+
 function buildEvents(p: MerchantInput): MerchantEvent[] {
   const actor = p.agent_name || p.agent || "Agent";
   const d = p.dateCollecte;
@@ -261,39 +269,13 @@ function buildEvents(p: MerchantInput): MerchantEvent[] {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Qualité de la donnée
-// ─────────────────────────────────────────────────────────────────────────────
-function computeQuality(pts: MerchantInput[], dupPairs: DuplicatePair[]) {
-  const n = Math.max(pts.length, 1);
-  const fresh = pts.filter((p) => daysSince(p.dateCollecte) <= TARGETS.fraicheurJours).length;
-  const gps = pts.filter((p) => p.gpsValid).length;
-  const contact = pts.filter((p) => validPhone(p.phone)).length;
-  const proof = pts.filter((p) => p.photos_count > 0).length;
-  const dupIds = new Set<number>();
-  dupPairs.forEach((d) => { dupIds.add(d.a.id); dupIds.add(d.b.id); });
-  const dupRate = (dupPairs.length / n) * 1000;
-  return {
-    total: pts.length,
-    fraicheurPct: Math.round((fresh / n) * 100),
-    gpsPct: Math.round((gps / n) * 100),
-    contactPct: Math.round((contact / n) * 100),
-    preuvePct: Math.round((proof / n) * 100),
-    doublonsPour1000: Math.round(dupRate * 10) / 10,
-    doublonsCount: dupPairs.length,
-    merchantsConcernes: dupIds.size,
-    stale: pts.length - fresh,
-  };
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
 // Composants UI
 // ─────────────────────────────────────────────────────────────────────────────
 function Card({ title, subtitle, right, children, className = "" }: {
   title: string; subtitle?: string; right?: React.ReactNode; children: React.ReactNode; className?: string;
 }) {
   return (
-    <div className={`rounded-2xl ${className}`}
-         style={{ background: "#FFF", border: `1px solid ${C.warmL}`, boxShadow: "0 1px 6px rgba(13,80,140,0.06)" }}>
+    <div className={className} style={card}>
       <div className="flex items-start justify-between gap-4 px-5 pt-5 pb-4 border-b" style={{ borderBottomColor: C.warmL }}>
         <div>
           <h3 className="text-sm font-bold tracking-tight" style={{ color: C.text }}>{title}</h3>
@@ -302,34 +284,6 @@ function Card({ title, subtitle, right, children, className = "" }: {
         {right}
       </div>
       <div className="px-5 pb-5 pt-4">{children}</div>
-    </div>
-  );
-}
-
-function QualityRow({ label, value, unit, target, higherIsBetter = true, hint }: {
-  label: string; value: number; unit: string; target: number; higherIsBetter?: boolean; hint: string;
-}) {
-  const ok = higherIsBetter ? value >= target : value <= target;
-  const pct = higherIsBetter ? Math.min(100, (value / Math.max(target, 1)) * 100) : Math.min(100, (target / Math.max(value, 0.1)) * 100);
-  const color = ok ? C.green : C.orange;
-  return (
-    <div className="rounded-xl p-3.5" style={{ border: `1px solid ${C.warmL}`, background: "#FFF" }}>
-      <div className="flex items-center justify-between">
-        <p className="text-xs font-bold" style={{ color: C.text }}>{label}</p>
-        <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full"
-              style={{ background: ok ? "#C8F0E2" : "#FFDDC8", color: ok ? "#044D38" : "#7A2400" }}>
-          {ok ? <CheckCircle2 size={10} /> : <AlertTriangle size={10} />}{ok ? "Cible atteinte" : "Sous la cible"}
-        </span>
-      </div>
-      <p className="mt-2 text-2xl font-bold tabular-nums" style={{ color: C.text }}>
-        {value}<span className="text-sm font-medium ml-0.5" style={{ color: C.muted }}>{unit}</span>
-      </p>
-      <div className="h-1.5 rounded-full overflow-hidden mt-2" style={{ background: C.surface }}>
-        <div className="h-full rounded-full transition-all duration-500" style={{ width: `${pct}%`, background: color }} />
-      </div>
-      <p className="text-[10px] mt-1.5" style={{ color: C.muted }}>
-        Cible : {higherIsBetter ? ">" : "<"} {target}{unit} · {hint}
-      </p>
     </div>
   );
 }
@@ -353,7 +307,7 @@ function buildEgoGraph(center: MerchantInput, pool: MerchantInput[]): { nodes: G
     kind: "attr", color: center.branding === "Brandé" ? C.green : C.orange, r: 20,
   });
   (["moov", "orange", "mtn", "wave"] as const).forEach((op) => {
-    if (center[op]) neighbors.push({ id: `op-${op}`, label: OP_LABELS[op], sub: "Opérateur", kind: "op", color: OP_COLORS[op], r: 17 });
+    if (center[op]) neighbors.push({ id: `op-${op}`, label: OP_LABELS[op], sub: "Opérateur", kind: "op", color: OP_NODE_BG[op], r: 17 });
   });
 
   // Pairs : même quartier (sinon même commune), les plus proches en score
@@ -369,7 +323,7 @@ function buildEgoGraph(center: MerchantInput, pool: MerchantInput[]): { nodes: G
 
   const nodes: GNode[] = [{
     id: "center", label: center.name.length > 18 ? center.name.slice(0, 17) + "…" : center.name,
-    sub: buildMerchantId(center.id), kind: "center", color: C.blue, x: cx, y: cy, r: 34,
+    sub: merchantIdOf(center), kind: "center", color: C.blue, x: cx, y: cy, r: 34,
   }];
   const edges: [string, string][] = [];
   const n = neighbors.length;
@@ -403,11 +357,17 @@ function EgoGraph({ center, pool, onSelect }: {
           <g key={n.id} style={{ cursor: n.pdvId ? "pointer" : "default" }}
              onClick={() => n.pdvId && onSelect(n.pdvId)}>
             <circle cx={n.x} cy={n.y} r={n.r} fill={n.color} fillOpacity={n.kind === "center" ? 1 : 0.9}
-                    stroke="#FFF" strokeWidth={2.5} />
-            <text x={n.x} y={n.y + 3} textAnchor="middle" fontSize={n.kind === "center" ? 10 : 8.5} fontWeight={700}
-                  fill={n.color === OP_COLORS.mtn ? "#000" : "#FFF"} style={{ pointerEvents: "none" }}>
-              {n.kind === "center" ? "MARCHAND" : n.kind === "peer" ? "PDV" : n.sub?.split(" ")[0]?.slice(0, 7).toUpperCase()}
-            </text>
+                    stroke={n.kind === "op" ? C.warm : "#FFF"} strokeWidth={n.kind === "op" ? 1.5 : 2.5} />
+            {n.kind === "op" ? (
+              // Logo officiel de l'opérateur au centre du nœud
+              <image href={OP_LOGO_SRC[n.id.slice(3)]} x={n.x - n.r * 0.62} y={n.y - n.r * 0.62} width={n.r * 1.24} height={n.r * 1.24}
+                     preserveAspectRatio="xMidYMid meet" style={{ pointerEvents: "none" }} />
+            ) : (
+              <text x={n.x} y={n.y + 3} textAnchor="middle" fontSize={n.kind === "center" ? 10 : 8.5} fontWeight={700}
+                    fill="#FFF" style={{ pointerEvents: "none" }}>
+                {n.kind === "center" ? "MARCHAND" : n.kind === "peer" ? "PDV" : n.sub?.split(" ")[0]?.slice(0, 7).toUpperCase()}
+              </text>
+            )}
             <text x={n.x} y={n.y + n.r + 12} textAnchor="middle" fontSize={10} fontWeight={600} fill={C.text}>{n.label}</text>
             {n.kind === "center" && (
               <text x={n.x} y={n.y + n.r + 24} textAnchor="middle" fontSize={9} fill={C.muted}>{n.sub}</text>
@@ -438,12 +398,10 @@ export default function MerchantGraphView({ points, allPoints, selectedId, onSel
   const [page, setPage] = useState(0);
   const [includePersonal, setIncludePersonal] = useState(false);
   const [copied, setCopied] = useState(false);
-  const [dupFilter, setDupFilter] = useState<"Toutes" | "Élevée" | "Moyenne">("Toutes");
 
   const pool = scope === "base" && allPoints?.length ? allPoints : points;
 
   const dupPairs = useMemo(() => findDuplicates(pool), [pool]);
-  const quality = useMemo(() => computeQuality(pool, dupPairs), [pool, dupPairs]);
 
   const dupIds = useMemo(() => {
     const s = new Set<number>();
@@ -455,12 +413,29 @@ export default function MerchantGraphView({ points, allPoints, selectedId, onSel
     () => pool.find((p) => p.id === selectedId) || pool[0] || null,
     [pool, selectedId]
   );
-  const events = useMemo(() => (selected ? buildEvents(selected) : []), [selected]);
+  // Journal : événements réels du serveur (visites, commandes, paiements, accord…) ; repli sur la fiche si indisponible.
+  const [serverEvents, setServerEvents] = useState<MerchantEvent[] | null>(null);
+  useEffect(() => {
+    setServerEvents(null);
+    if (!selected?.merchant_id) return;
+    let alive = true;
+    apiGet<any[]>(`/merchants/${encodeURIComponent(selected.merchant_id)}/events/`)
+      .then((rows) => alive && setServerEvents(rows.map((e) => ({
+        type: e.type, label: e.summary || e.type_label,
+        date: e.occurred_at ? new Date(e.occurred_at).toLocaleDateString("fr-FR") : "—",
+        actor: e.actor_name || (e.source === "mobile" ? "Application mobile" : e.source === "partenaire" ? "Partenaire" : "Système"),
+        color: EVENT_COLORS[e.type] || C.blue,
+      }))))
+      .catch(() => alive && setServerEvents(null));
+    return () => { alive = false; };
+  }, [selected?.merchant_id]);
+  const events = useMemo(() => serverEvents ?? (selected ? buildEvents(selected) : []), [serverEvents, selected]);
+  const journalPage = usePagination(events, 15);  // journal affiché par pages de 15
 
   const registry = useMemo(() => {
     const q = norm(search);
     const rows = pool.map((p) => ({
-      p, mid: buildMerchantId(p.id), age: daysSince(p.dateCollecte),
+      p, mid: merchantIdOf(p), age: daysSince(p.dateCollecte),
       dup: dupIds.has(p.id),
     }));
     if (!q) return rows;
@@ -475,27 +450,10 @@ export default function MerchantGraphView({ points, allPoints, selectedId, onSel
   const safePage = Math.min(page, pageCount - 1);
   const pageRows = registry.slice(safePage * PAGE, safePage * PAGE + PAGE);
 
-  const visibleDups = dupPairs.filter((d) => dupFilter === "Toutes" || d.confidence === dupFilter).slice(0, 12);
-
-  // Zones à revisiter (fraîcheur) par commune
-  const staleByCommune = useMemo(() => {
-    const m = new Map<string, { commune: string; total: number; stale: number }>();
-    pool.forEach((p) => {
-      if (!m.has(p.commune)) m.set(p.commune, { commune: p.commune, total: 0, stale: 0 });
-      const r = m.get(p.commune)!;
-      r.total++;
-      if (daysSince(p.dateCollecte) > TARGETS.fraicheurJours) r.stale++;
-    });
-    return Array.from(m.values())
-      .map((r) => ({ ...r, pct: Math.round((r.stale / Math.max(r.total, 1)) * 100) }))
-      .sort((a, b) => b.pct - a.pct || b.stale - a.stale)
-      .slice(0, 6);
-  }, [pool]);
-
   const passport = useMemo(() => {
     if (!selected) return null;
     const base: Record<string, any> = {
-      merchant_id: buildMerchantId(selected.id),
+      merchant_id: merchantIdOf(selected),
       generated_at: new Date().toISOString(),
       identity: {
         name: selected.name, type: selected.type,
@@ -560,10 +518,10 @@ export default function MerchantGraphView({ points, allPoints, selectedId, onSel
     <div className="grid gap-4 lg:grid-cols-12">
 
       {/* ── Bandeau d'introduction / périmètre ─────────────────────────── */}
-      <div className="lg:col-span-12 rounded-2xl p-4 flex flex-col gap-3 md:flex-row md:items-center md:justify-between"
-           style={{ background: "#FFF", border: `1px solid ${C.warmL}` }}>
+      <div className="lg:col-span-12 p-4 flex flex-col gap-3 md:flex-row md:items-center md:justify-between"
+           style={card}>
         <div className="flex items-start gap-3">
-          <div className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0" style={{ background: "#D6EAF6" }}>
+          <div className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0" style={{ background: "var(--lf-tint,#D6EAF6)" }}>
             <Fingerprint size={18} style={{ color: C.blue }} />
           </div>
           <div>
@@ -590,40 +548,6 @@ export default function MerchantGraphView({ points, allPoints, selectedId, onSel
         </div>
       </div>
 
-      {/* ── Qualité de la donnée ───────────────────────────────────────── */}
-      <Card title="Qualité de la donnée" subtitle={`Seuils cibles de la stratégie 2027 · ${fmt(quality.total)} marchands analysés`}
-            className="lg:col-span-12">
-        <div className="grid gap-3 grid-cols-1 md:grid-cols-2 xl:grid-cols-5">
-          <QualityRow label="Fraîcheur" value={quality.fraicheurPct} unit="%" target={TARGETS.fraicheurPct}
-                      hint={`${fmt(quality.stale)} fiches > ${TARGETS.fraicheurJours} j`} />
-          <QualityRow label="Géolocalisation valide" value={quality.gpsPct} unit="%" target={TARGETS.gpsPct}
-                      hint="proxy de la géoprécision" />
-          <QualityRow label="Doublons / 1 000 fiches" value={quality.doublonsPour1000} unit="" target={TARGETS.doublonsPour1000}
-                      higherIsBetter={false} hint={`${quality.doublonsCount} paire(s) suspecte(s)`} />
-          <QualityRow label="Contact valide" value={quality.contactPct} unit="%" target={TARGETS.contactPct}
-                      hint="numéro ≥ 8 chiffres" />
-          <QualityRow label="Preuve photo" value={quality.preuvePct} unit="%" target={TARGETS.preuvePct}
-                      hint="≥ 1 photo par PDV" />
-        </div>
-        {staleByCommune.length > 0 && (
-          <div className="mt-5">
-            <p className="text-[11px] font-bold uppercase tracking-widest mb-2 flex items-center gap-1.5" style={{ color: C.blue }}>
-              <Clock size={11} /> Zones à revisiter en priorité
-            </p>
-            <div className="grid gap-2 grid-cols-2 md:grid-cols-3 xl:grid-cols-6">
-              {staleByCommune.map((r) => (
-                <div key={r.commune} className="rounded-xl px-3 py-2" style={{ background: C.pale, border: `1px solid ${C.warmL}` }}>
-                  <p className="text-xs font-bold truncate" style={{ color: C.text }}>{r.commune}</p>
-                  <p className="text-[11px]" style={{ color: r.pct > 50 ? C.red : C.muted }}>
-                    {r.pct}% périmés · {r.stale}/{r.total}
-                  </p>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-      </Card>
-
       {/* ── Registre des Merchant ID ───────────────────────────────────── */}
       <Card title="Registre des marchands" subtitle="Merchant ID, fraîcheur et alertes de qualité"
             className="lg:col-span-7"
@@ -645,7 +569,7 @@ export default function MerchantGraphView({ points, allPoints, selectedId, onSel
             <thead>
               <tr style={{ borderBottom: `1px solid ${C.warmL}` }}>
                 {["Merchant ID", "PDV", "Zone", "Vérifié", "Qualité"].map((h) => (
-                  <th key={h} className="pb-3 pr-3 text-left text-xs font-bold uppercase tracking-wide whitespace-nowrap" style={{ color: C.muted }}>{h}</th>
+                  <th key={h} className="pb-3 pr-3 text-left text-xs font-bold uppercase tracking-wide whitespace-nowrap" style={thStyle}>{h}</th>
                 ))}
               </tr>
             </thead>
@@ -773,9 +697,9 @@ export default function MerchantGraphView({ points, allPoints, selectedId, onSel
             <EgoGraph center={selected} pool={pool} onSelect={onSelect} />
           </Card>
 
-          <Card title="Journal d'événements" subtitle="Historique dérivé des données collectées" className="lg:col-span-5">
+          <Card title="Journal d'événements" subtitle={serverEvents ? `${serverEvents.length} événement(s) enregistré(s)` : "Résumé de la fiche"} className="lg:col-span-5">
             <ol className="relative ml-2 space-y-3 border-l" style={{ borderColor: C.warmL }}>
-              {events.map((e, i) => (
+              {journalPage.rows.map((e, i) => (
                 <li key={i} className="pl-4 relative">
                   <span className="absolute -left-[5px] top-1.5 w-2.5 h-2.5 rounded-full" style={{ background: e.color, border: "2px solid #FFF" }} />
                   <p className="text-xs font-semibold" style={{ color: C.text }}>{e.label}</p>
@@ -783,88 +707,17 @@ export default function MerchantGraphView({ points, allPoints, selectedId, onSel
                 </li>
               ))}
             </ol>
+            {events.length === 0 && <p className="text-xs" style={{ color: C.muted }}>Aucun événement enregistré pour ce marchand.</p>}
+            <div style={{ marginTop: 8 }}>{journalPage.pager}</div>
             <p className="text-[10px] mt-4" style={{ color: C.muted }}>
-              Ces événements sont reconstitués à partir de l'état actuel de la fiche. Le vrai journal immuable (visites, commandes, changements d'enseigne…) doit être persisté côté API.
+              {serverEvents ? "Journal infalsifiable : chaque événement est chaîné au précédent et ne peut être modifié."
+                : "Résumé établi à partir de la fiche (journal détaillé indisponible pour ce point de vente)."}
             </p>
           </Card>
         </>
       )}
 
-      {/* ── Déduplication ──────────────────────────────────────────────── */}
-      <Card title="Déduplication" subtitle={`${quality.doublonsCount} paire(s) suspecte(s) · ${quality.merchantsConcernes} marchand(s) concerné(s)`}
-            className="lg:col-span-12"
-            right={
-              <div className="inline-flex rounded-xl p-1 gap-0.5" style={{ background: C.pale, border: `1px solid ${C.warm}` }}>
-                {(["Toutes", "Élevée", "Moyenne"] as const).map((v) => (
-                  <button key={v} onClick={() => setDupFilter(v)} className="rounded-lg px-2.5 py-1 text-xs font-semibold"
-                          style={dupFilter === v ? { background: C.blue, color: "#FFF" } : { color: C.textSub }}>{v}</button>
-                ))}
-              </div>
-            }>
-        {visibleDups.length === 0 ? (
-          <div className="rounded-xl p-6 text-center" style={{ background: C.pale, border: `1px dashed ${C.warm}` }}>
-            <ShieldCheck className="mx-auto mb-2" size={22} style={{ color: C.green }} />
-            <p className="text-sm font-semibold" style={{ color: C.text }}>Aucun doublon suspect</p>
-            <p className="text-xs mt-0.5" style={{ color: C.muted }}>Critères : nom proche à moins de {TARGETS.dedupDistanceM} m, même nom dans la même zone, ou même téléphone.</p>
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead>
-                <tr style={{ borderBottom: `1px solid ${C.warmL}` }}>
-                  {["PDV A", "PDV B", "Motif", "Distance", "Confiance", "Action"].map((h) => (
-                    <th key={h} className="pb-3 pr-4 text-left text-xs font-bold uppercase tracking-wide whitespace-nowrap" style={{ color: C.muted }}>{h}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {visibleDups.map((d, i) => (
-                  <tr key={i} style={{ borderBottom: `1px solid ${C.surface}` }}>
-                    <td className="py-2.5 pr-4">
-                      <p className="text-xs font-semibold" style={{ color: C.text }}>{d.a.name}</p>
-                      <p className="font-mono text-[10px]" style={{ color: C.blueD }}>{buildMerchantId(d.a.id)}</p>
-                    </td>
-                    <td className="py-2.5 pr-4">
-                      <p className="text-xs font-semibold" style={{ color: C.text }}>{d.b.name}</p>
-                      <p className="font-mono text-[10px]" style={{ color: C.blueD }}>{buildMerchantId(d.b.id)}</p>
-                    </td>
-                    <td className="py-2.5 pr-4 text-xs" style={{ color: C.muted }}>{d.reason}</td>
-                    <td className="py-2.5 pr-4 text-xs" style={{ color: C.muted }}>{d.distanceM === null ? "—" : `${Math.round(d.distanceM)} m`}</td>
-                    <td className="py-2.5 pr-4">
-                      <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full"
-                            style={d.confidence === "Élevée" ? { background: "#FFDDC8", color: "#7A2400" } : { background: "#FFF6E5", color: "#7A4A00" }}>
-                        {d.confidence}
-                      </span>
-                    </td>
-                    <td className="py-2.5 pr-4">
-                      <div className="flex gap-1.5">
-                        <button onClick={() => onSelect(d.a.id)} className="text-[11px] font-semibold px-2 py-1 rounded-lg"
-                                style={{ background: C.pale, color: C.blue, border: `1px solid ${C.warm}` }}>Voir A</button>
-                        <button onClick={() => onSelect(d.b.id)} className="text-[11px] font-semibold px-2 py-1 rounded-lg"
-                                style={{ background: C.pale, color: C.blue, border: `1px solid ${C.warm}` }}>Voir B</button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-        <p className="text-[10px] mt-3" style={{ color: C.muted }}>
-          Les doublons sont des suspicions : la fusion ou la suppression doit rester une décision humaine (data steward).
-        </p>
-      </Card>
 
-      {/*
-        ─────────────────────────────────────────────────────────────────────
-        NOTES D'ÉVOLUTION BACKEND (Django REST Framework)
-        1. Persister `merchant_id` sur le modèle PointVente (champ unique, non modifiable).
-        2. Créer un modèle MerchantEvent append-only : merchant, type, payload(JSON), actor,
-           occurred_at, source (mobile / dashboard / import). Jamais d'UPDATE ni de DELETE.
-        3. Exposer GET /api/merchants/<merchant_id>/events/ et /passport/.
-        4. Calculer les indicateurs de qualité côté serveur quand la base dépasse quelques milliers de PDV.
-        ─────────────────────────────────────────────────────────────────────
-      */}
     </div>
   );
 }

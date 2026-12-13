@@ -2,26 +2,20 @@
 // components/dashboard/ActivationManagement.tsx
 // LanfiaLink Activate : ciblage -> mission -> preuve -> validation -> ROI (doc stratégique §13)
 
+import { navKicker } from "./ui/navigation";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Megaphone, Plus, Play, Target, CheckCircle, XCircle, Camera, MapPin, TrendingUp,
   Download, X, ChevronRight, ChevronLeft, Loader2, AlertTriangle, ClipboardList,
-  BarChart3, Trash2, ShieldCheck, Flag,
+  BarChart3, Trash2, ShieldCheck, Flag, Trophy,
 } from "lucide-react";
 import { apiService } from "./ApiService";
+import { card, KpiCard, C, btn, btnGhost, thStyle, useApi, usePagination } from "./ui/kit";
+import { Can } from "./ui/rights";
+import { MultiSelect, Select } from "./ui/inputs";
+import { DistributorTargeting, DistributorTracking, emptyTarget, goalText, type DistributorTarget } from "./CampaignDistributors";
 
 /* ─── Palette (identique au reste de l'admin) ─────────────── */
-const C = {
-  blue: "#1A8FD1", blueD: "#0D6FAB", blueL: "#4FB3E8", navy: "#0D4E7A",
-  pale: "#EDF5FA", surface: "#F0F5F9", line: "#C0D4E6", lineL: "#D4E4F0",
-  text: "#0A1E2E", sub: "#2A4A62", muted: "#5A7A92",
-  green: "#0A9E7A", greenBg: "#DCF5EC", greenTx: "#044D38",
-  amber: "#D08A00", amberBg: "#FBEFD6", amberTx: "#7A4F00",
-  red: "#B03318", redBg: "#FCE4DC", redTx: "#7A2410",
-  grey: "#6A8AA2", greyBg: "#EAF0F5", greyTx: "#3A5A72",
-  violet: "#2E4DB0", violetBg: "#D4DCFA",
-};
-
 /* ─── Types ───────────────────────────────────────────────── */
 type CampaignStatus = "brouillon" | "planifiee" | "en_cours" | "terminee" | "annulee";
 type MissionStatus = "a_faire" | "en_cours" | "soumise" | "validee" | "rejetee";
@@ -31,6 +25,7 @@ interface Campaign {
   budget: string; cost_per_mission: string; start_date: string; end_date: string;
   checklist: ChecklistItem[]; min_photos: number; geofence_meters: number;
   missions_total: number; missions_validated: number; missions_submitted: number; missions_rejected: number;
+  distributors: number[]; products: number[]; goal_kind: string; goal_value: string;
 }
 interface Proof {
   id: number; image: string; type: string; distance_m: number | null;
@@ -40,7 +35,7 @@ interface Mission {
   id: number; campaign: number; pos_id: number; pos_name: string; commune: string; quartier: string;
   match_score: number; agent: number | null; agent_name: string; status: MissionStatus;
   scheduled_date: string | null; rejection_reason: string; checklist_result: Record<string, boolean>;
-  proofs: Proof[];
+  proofs: Proof[]; distributor: number | null; distributor_name: string | null;
 }
 interface Agent { id: number; name: string }
 interface Report {
@@ -85,7 +80,7 @@ const CAMPAIGN_STATUS: Record<CampaignStatus, { label: string; bg: string; tx: s
   brouillon: { label: "Brouillon", bg: C.greyBg, tx: C.greyTx },
   planifiee: { label: "Planifiée", bg: C.violetBg, tx: C.violet },
   en_cours:  { label: "En cours",  bg: C.greenBg, tx: C.greenTx },
-  terminee:  { label: "Terminée",  bg: "#D6EAF6", tx: "#083F6A" },
+  terminee:  { label: "Terminée",  bg: "var(--lf-tint,#D6EAF6)", tx: "var(--lf-ink,#083F6A)" },
   annulee:   { label: "Annulée",   bg: C.redBg, tx: C.redTx },
 };
 const MISSION_STATUS: Record<MissionStatus, { label: string; bg: string; tx: string }> = {
@@ -97,22 +92,17 @@ const MISSION_STATUS: Record<MissionStatus, { label: string; bg: string; tx: str
 };
 
 const fmt = (n: number | string | null | undefined) => Number(n ?? 0).toLocaleString("fr-FR");
-const fmtCFA = (n: number | string | null | undefined) => `${fmt(n)} CFA`;
+const fmtCFA = (n: number | string | null | undefined) => `${fmt(n)} FCFA`;
 const fmtDate = (d: string | null) => (d ? new Date(d).toLocaleDateString("fr-FR") : "—");
 const pct = (n: number | null | undefined) => (n === null || n === undefined ? "—" : `${n} %`);
 const signed = (n: number | null | undefined) => (n === null || n === undefined ? "—" : `${n > 0 ? "+" : ""}${n} %`);
 
 /* ─── Petits composants ───────────────────────────────────── */
-const card: React.CSSProperties = { background: "#fff", border: `0.5px solid ${C.line}`, borderRadius: 16 };
+// Carte commune (ui/kit) : même aspect dans tous les modules.
 const input: React.CSSProperties = {
   width: "100%", height: 36, borderRadius: 10, padding: "0 10px", fontSize: 13,
   background: "#fff", border: `1.5px solid ${C.line}`, color: C.text, outline: "none", fontFamily: "inherit",
 };
-const btn = (bg: string, color = "#fff"): React.CSSProperties => ({
-  display: "inline-flex", alignItems: "center", gap: 6, padding: "8px 14px", borderRadius: 10,
-  background: bg, color, border: "none", cursor: "pointer", fontSize: 12, fontWeight: 600, fontFamily: "inherit",
-});
-const btnGhost: React.CSSProperties = { ...btn("#fff", C.sub), border: `1px solid ${C.line}` };
 
 const Chip = ({ s }: { s: { label: string; bg: string; tx: string } }) => (
   <span style={{ fontSize: 10, padding: "2px 8px", borderRadius: 4, fontWeight: 700, background: s.bg, color: s.tx, whiteSpace: "nowrap" }}>
@@ -141,13 +131,7 @@ const Empty = ({ icon: Icon, title, text }: { icon: React.ComponentType<any>; ti
   </div>
 );
 
-const Kpi = ({ label, value, sub, color }: { label: string; value: string; sub?: string; color: string }) => (
-  <div style={{ ...card, padding: 16 }}>
-    <p style={{ fontSize: 12, color: C.muted, fontWeight: 500 }}>{label}</p>
-    <p style={{ fontSize: 24, fontWeight: 700, color, marginTop: 4, lineHeight: 1.1 }}>{value}</p>
-    {sub && <p style={{ fontSize: 11, color: C.muted, marginTop: 4 }}>{sub}</p>}
-  </div>
-);
+const Kpi = KpiCard;
 
 /* ═══════════════════════════════════════════════════════════
    Assistant de création de campagne (3 étapes)
@@ -159,7 +143,7 @@ const DEFAULT_CHECKLIST: ChecklistItem[] = [
   { id: "accord", label: "Accord du commerçant obtenu", required: false },
 ];
 
-function CampaignWizard({ onClose, onCreated }: { onClose: () => void; onCreated: (id: number) => void }) {
+function CampaignWizard({ onClose, onCreated }: { onClose: () => void; onCreated: (id: number, distributors: boolean) => void }) {
   const [step, setStep] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -173,8 +157,13 @@ function CampaignWizard({ onClose, onCreated }: { onClose: () => void; onCreated
   const [budget, setBudget] = useState(0);
   const [costPerMission, setCostPerMission] = useState(0);
 
+  // Type : points de vente (branding, animation) ou distributeurs secondaires (challenge de ventes)
+  const [kind, setKind] = useState<"pdv" | "distributeurs">("pdv");
+  const [target, setTarget] = useState<DistributorTarget>(emptyTarget);
+
   // Étape 2 : ciblage
-  const [communes, setCommunes] = useState("");
+  const [communes, setCommunes] = useState<string[]>([]);
+  const communeOptions = useApi<{ communes?: string[] }>("/points-of-vente/filter-options/", {}, {});
   const [minScore, setMinScore] = useState(50);
   const [branding, setBranding] = useState("non_brande");
   const [minOp, setMinOp] = useState(0);
@@ -190,7 +179,7 @@ function CampaignWizard({ onClose, onCreated }: { onClose: () => void; onCreated
   const [geofence, setGeofence] = useState(50);
 
   const criteria = useMemo(() => ({
-    communes: communes.split(",").map((c) => c.trim()).filter(Boolean),
+    communes,
     min_score: minScore, branding, min_operateurs: minOp, grande_voie: grandeVoie, top_n: topN,
     start_date: start, end_date: end,
   }), [communes, minScore, branding, minOp, grandeVoie, topN, start, end]);
@@ -204,8 +193,13 @@ function CampaignWizard({ onClose, onCreated }: { onClose: () => void; onCreated
     finally { setPreviewing(false); }
   };
 
-  const selected = preview ? preview.results.filter((r) => !excluded.has(r.id)) : [];
+  const selected = kind === "distributeurs"
+    ? (target.withMissions ? target.points.filter((p) => !target.excluded.has(p.id)) : [])
+    : preview ? preview.results.filter((r) => !excluded.has(r.id)) : [];
   const briefOk = client.trim() && name.trim() && start && end && end >= start;
+  const targetOk = kind === "distributeurs"
+    ? target.distributors.length > 0 && target.goalValue > 0 && (!target.withMissions || selected.length > 0)
+    : selected.length > 0;
   const estCost = selected.length * costPerMission;
 
   const create = async () => {
@@ -214,15 +208,19 @@ function CampaignWizard({ onClose, onCreated }: { onClose: () => void; onCreated
       const camp = await apiPost<Campaign>("/activations/campaigns/", {
         client_name: client, name, objective, start_date: start, end_date: end,
         budget, cost_per_mission: costPerMission, checklist, min_photos: minPhotos,
-        geofence_meters: geofence, targeting: criteria,
+        geofence_meters: geofence,
+        ...(kind === "distributeurs"
+          ? { targeting: { type: "distributeurs" }, distributors: target.distributors.map(Number), products: target.products.map(Number),
+              goal_kind: target.goalKind, goal_value: target.goalValue }
+          : { targeting: criteria }),
       });
       try {
-        await apiPost(`/activations/campaigns/${camp.id}/generate-missions/`, { pos_ids: selected.map((r) => r.id) });
+        if (selected.length) await apiPost(`/activations/campaigns/${camp.id}/generate-missions/`, { pos_ids: selected.map((r) => r.id) });
       } catch (e: any) {
         setError(`Campagne créée, mais les missions n'ont pas pu être générées : ${e.message}`);
         setBusy(false); return;
       }
-      onCreated(camp.id);
+      onCreated(camp.id, kind === "distributeurs");
     } catch (e: any) { setError(e.message); setBusy(false); }
   };
 
@@ -255,6 +253,17 @@ function CampaignWizard({ onClose, onCreated }: { onClose: () => void; onCreated
 
           {step === 0 && (
             <div style={{ display: "grid", gap: 14, gridTemplateColumns: "1fr 1fr" }}>
+              <div style={{ gridColumn: "1 / -1", display: "grid", gap: 8, gridTemplateColumns: "1fr 1fr" }}>
+                {([["pdv", "En points de vente", "Branding, animation, mise en avant : missions d'agents avec preuve photo"],
+                   ["distributeurs", "Par des distributeurs secondaires", "Un objectif de ventes par distributeur, suivi jusqu'aux points de vente qu'il sert"]] as const).map(([k, t, d]) => (
+                  <button key={k} type="button" onClick={() => setKind(k)} aria-pressed={kind === k}
+                    style={{ textAlign: "left", padding: 12, borderRadius: 12, cursor: "pointer", fontFamily: "inherit",
+                      border: `1.5px solid ${kind === k ? C.blue : C.line}`, background: kind === k ? C.pale : "#fff" }}>
+                    <span style={{ display: "block", fontSize: 13, fontWeight: 700, color: C.text }}>{t}</span>
+                    <span style={{ display: "block", fontSize: 11, color: C.muted, marginTop: 3 }}>{d}</span>
+                  </button>
+                ))}
+              </div>
               <Field label="Entreprise cliente"><input style={input} value={client} onChange={(e) => setClient(e.target.value)} placeholder="Ex : SOLIBRA" /></Field>
               <Field label="Nom de la campagne"><input style={input} value={name} onChange={(e) => setName(e.target.value)} placeholder="Ex : Lancement boisson, Abidjan" /></Field>
               <div style={{ gridColumn: "1 / -1" }}>
@@ -270,12 +279,15 @@ function CampaignWizard({ onClose, onCreated }: { onClose: () => void; onCreated
             </div>
           )}
 
-          {step === 1 && (
+          {step === 1 && kind === "distributeurs" && <DistributorTargeting value={target} onChange={setTarget} />}
+
+          {step === 1 && kind === "pdv" && (
             <div>
               <div style={{ display: "grid", gap: 14, gridTemplateColumns: "1fr 1fr" }}>
                 <div style={{ gridColumn: "1 / -1" }}>
-                  <Field label="Communes (séparées par des virgules, vide = toutes)">
-                    <input style={input} value={communes} onChange={(e) => setCommunes(e.target.value)} placeholder="Ex : Cocody, Yopougon, Abobo" />
+                  <Field label="Communes">
+                    <MultiSelect placeholder="Toutes les communes" value={communes} onChange={setCommunes}
+                      options={(communeOptions.data.communes ?? []).map((c) => ({ value: c, label: c }))} />
                   </Field>
                 </div>
                 <Field label={`Score minimum : ${minScore}`}>
@@ -285,16 +297,16 @@ function CampaignWizard({ onClose, onCreated }: { onClose: () => void; onCreated
                   <input type="range" min={5} max={500} step={5} value={topN} onChange={(e) => setTopN(Number(e.target.value))} style={{ accentColor: C.blue }} />
                 </Field>
                 <Field label="Branding actuel">
-                  <select style={input} value={branding} onChange={(e) => setBranding(e.target.value)}>
+                  <Select style={input} value={branding} onChange={(e) => setBranding(e.target.value)}>
                     <option value="non_brande">Non brandés (à équiper)</option>
                     <option value="brande">Déjà brandés</option>
                     <option value="tous">Tous</option>
-                  </select>
+                  </Select>
                 </Field>
                 <Field label="Opérateurs mobiles minimum">
-                  <select style={input} value={minOp} onChange={(e) => setMinOp(Number(e.target.value))}>
+                  <Select style={input} value={minOp} onChange={(e) => setMinOp(Number(e.target.value))}>
                     {[0, 1, 2, 3, 4].map((n) => <option key={n} value={n}>{n === 0 ? "Aucun minimum" : `≥ ${n}`}</option>)}
-                  </select>
+                  </Select>
                 </Field>
                 <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, color: C.sub }}>
                   <input type="checkbox" checked={grandeVoie} onChange={(e) => setGrandeVoie(e.target.checked)} />
@@ -324,7 +336,7 @@ function CampaignWizard({ onClose, onCreated }: { onClose: () => void; onCreated
                         const off = excluded.has(r.id);
                         return (
                           <label key={r.id} style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 12px", borderBottom: `1px solid ${C.surface}`, fontSize: 12, opacity: off ? 0.45 : 1, cursor: "pointer" }}>
-                            <input type="checkbox" checked={!off} onChange={() => setExcluded((s) => { const n = new Set(s); off ? n.delete(r.id) : n.add(r.id); return n; })} />
+                            <input type="checkbox" checked={!off} onChange={() => setExcluded((s) => { const n = new Set(s); if (off) n.delete(r.id); else n.add(r.id); return n; })} />
                             <span style={{ flex: 1, fontWeight: 600, color: C.text }}>{r.name}</span>
                             <span style={{ color: C.muted }}>{r.commune}{r.quartier ? ` · ${r.quartier}` : ""}</span>
                             <span style={{ color: C.muted }}>{r.branding}</span>
@@ -371,7 +383,8 @@ function CampaignWizard({ onClose, onCreated }: { onClose: () => void; onCreated
 
               <div style={{ marginTop: 20, padding: 14, borderRadius: 12, background: C.pale, border: `1px solid ${C.lineL}`, fontSize: 12, color: C.sub, lineHeight: 1.6 }}>
                 <strong style={{ color: C.text }}>{name || "Campagne"}</strong> pour {client || "le client"} · du {fmtDate(start)} au {fmtDate(end)}<br />
-                {selected.length} mission(s) à générer · {minPhotos} photo(s) minimum · preuve valable à {geofence} m du PDV
+                {kind === "distributeurs" && <>{target.distributors.length} distributeur(s) engagé(s) · objectif : {goalText(target.goalKind, target.goalValue)} chacun<br /></>}
+                {selected.length} mission(s) à générer{selected.length > 0 && <> · {minPhotos} photo(s) minimum · preuve valable à {geofence} m du PDV</>}
               </div>
             </div>
           )}
@@ -382,8 +395,8 @@ function CampaignWizard({ onClose, onCreated }: { onClose: () => void; onCreated
             {step === 0 ? "Annuler" : <><ChevronLeft size={13} /> Retour</>}
           </button>
           {step < 2 ? (
-            <button onClick={() => setStep(step + 1)} disabled={(step === 0 && !briefOk) || (step === 1 && selected.length === 0)}
-              style={{ ...btn(C.blue), opacity: (step === 0 && !briefOk) || (step === 1 && selected.length === 0) ? 0.5 : 1 }}>
+            <button onClick={() => setStep(step + 1)} disabled={(step === 0 && !briefOk) || (step === 1 && !targetOk)}
+              style={{ ...btn(C.blue), opacity: (step === 0 && !briefOk) || (step === 1 && !targetOk) ? 0.5 : 1 }}>
               Continuer <ChevronRight size={13} />
             </button>
           ) : (
@@ -400,7 +413,53 @@ function CampaignWizard({ onClose, onCreated }: { onClose: () => void; onCreated
 /* ═══════════════════════════════════════════════════════════
    Vue principale
    ═══════════════════════════════════════════════════════════ */
-type Tab = "campagnes" | "missions" | "preuves" | "roi";
+type Tab = "campagnes" | "distributeurs" | "missions" | "preuves" | "roi";
+
+/* Détail d'une mission, consultable à tout moment (y compris après validation ou rejet). */
+function MissionDetail({ mission: m, campaign }: { mission: Mission; campaign: Campaign }) {
+  const checklist = campaign.checklist || [];
+  return (
+    <div style={{ padding: "8px 12px", display: "grid", gap: 12 }}>
+      {m.status === "rejetee" && !!m.rejection_reason && (
+        <p style={{ fontSize: 12, padding: "8px 10px", borderRadius: 8, background: C.redBg, color: C.redTx }}>
+          Motif du rejet : {m.rejection_reason}
+        </p>
+      )}
+      <div>
+        <p style={{ fontSize: 11, fontWeight: 700, color: C.muted, marginBottom: 6 }}>CHECKLIST</p>
+        {Object.keys(m.checklist_result || {}).length === 0 ? (
+          <p style={{ fontSize: 12, color: C.muted }}>Pas encore renseignée par l'agent.</p>
+        ) : (
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+            {checklist.map((i) => (
+              <span key={i.id} style={{ fontSize: 11, padding: "2px 8px", borderRadius: 99, background: m.checklist_result?.[i.id] ? C.greenBg : C.greyBg, color: m.checklist_result?.[i.id] ? C.greenTx : C.greyTx }}>
+                {m.checklist_result?.[i.id] ? "✓" : "○"} {i.label}{i.required ? "" : " (facultatif)"}
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
+      <div>
+        <p style={{ fontSize: 11, fontWeight: 700, color: C.muted, marginBottom: 6 }}>PHOTOS ({m.proofs.length})</p>
+        {m.proofs.length === 0 ? <p style={{ fontSize: 12, color: C.muted }}>Aucune photo.</p> : (
+          <div style={{ display: "grid", gap: 10, gridTemplateColumns: "repeat(auto-fill, minmax(140px, 1fr))" }}>
+            {m.proofs.map((p) => (
+              <a key={p.id} href={p.image} target="_blank" rel="noreferrer" style={{ textDecoration: "none", borderRadius: 10, overflow: "hidden", border: `1px solid ${p.within_geofence ? C.lineL : C.red}`, background: "#fff" }}>
+                <img src={p.image} alt={`Preuve ${p.type} — ${m.pos_name}`} style={{ width: "100%", height: 100, objectFit: "cover", display: "block" }} />
+                <div style={{ padding: "5px 8px", fontSize: 11, color: C.muted, display: "flex", justifyContent: "space-between" }}>
+                  <span style={{ textTransform: "capitalize" }}>{p.type}</span>
+                  <span style={{ color: p.within_geofence ? C.green : C.red, fontWeight: 600 }}>
+                    {p.distance_m === null ? "sans GPS" : `${Math.round(p.distance_m)} m`}
+                  </span>
+                </div>
+              </a>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
 
 export default function ActivationManagement() {
   const [tab, setTab] = useState<Tab>("campagnes");
@@ -416,6 +475,7 @@ export default function ActivationManagement() {
   const [wizard, setWizard] = useState(false);
   const [rejecting, setRejecting] = useState<number | null>(null);
   const [reason, setReason] = useState("");
+  const [openMission, setOpenMission] = useState<number | null>(null);
 
   const selected = campaigns.find((c) => c.id === selectedId) ?? null;
 
@@ -483,6 +543,8 @@ export default function ActivationManagement() {
   }, [campaigns]);
 
   const shownMissions = missions.filter((m) => statusFilter === "toutes" || m.status === statusFilter);
+  const pgMissions = usePagination(shownMissions);
+  const pgCampaigns = usePagination(campaigns, 24);
   const toReview = missions.filter((m) => m.status === "soumise");
 
   const exportMissions = () => {
@@ -506,6 +568,7 @@ export default function ActivationManagement() {
 
   const tabs: { id: Tab; label: string; icon: React.ComponentType<any>; badge?: number }[] = [
     { id: "campagnes", label: "Campagnes", icon: Megaphone },
+    ...(campaigns.some((c) => c.distributors?.length) ? [{ id: "distributeurs" as Tab, label: "Suivi des distributeurs", icon: Trophy }] : []),
     { id: "missions", label: "Missions", icon: ClipboardList },
     { id: "preuves", label: "Preuves à valider", icon: Camera, badge: toReview.length },
     { id: "roi", label: "ROI", icon: BarChart3 },
@@ -518,14 +581,14 @@ export default function ActivationManagement() {
         <div>
           <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6 }}>
             <Megaphone size={16} style={{ color: C.blueL }} />
-            <span style={{ color: "rgba(200,230,248,.9)", fontSize: 12, fontWeight: 600 }}>LanfiaLink Activate</span>
+            <span style={{ color: "rgba(200,230,248,.9)", fontSize: 12, fontWeight: 600 }}>{navKicker("activations")}</span>
           </div>
-          <p style={{ color: "#fff", fontSize: 16, fontWeight: 700 }}>Exécuter une activation terrain et en prouver le résultat</p>
+          <p style={{ color: "#fff", fontSize: 16, fontWeight: 700 }}>Lancer une campagne en point de vente et en prouver le résultat</p>
           <p style={{ color: "rgba(200,230,248,.85)", fontSize: 12, marginTop: 6, maxWidth: 560 }}>
             Ciblez les bons points de vente, envoyez les agents, contrôlez les photos géolocalisées et mesurez l'effet sur les commandes.
           </p>
         </div>
-        <button onClick={() => setWizard(true)} style={btn(C.blue)}><Plus size={14} /> Nouvelle campagne</button>
+        <Can module="activations" action="create"><button onClick={() => setWizard(true)} style={btn(C.blue)}><Plus size={14} /> Nouvelle campagne</button></Can>
       </div>
 
       {error && (
@@ -556,9 +619,9 @@ export default function ActivationManagement() {
           ))}
         </div>
         {tab !== "campagnes" && campaigns.length > 0 && (
-          <select aria-label="Campagne" value={selectedId ?? ""} onChange={(e) => setSelectedId(Number(e.target.value))} style={{ ...input, width: 280 }}>
+          <Select aria-label="Campagne" value={selectedId ?? ""} onChange={(e) => setSelectedId(Number(e.target.value))} style={{ ...input, width: 280 }}>
             {campaigns.map((c) => <option key={c.id} value={c.id}>{c.name} · {c.client_name}</option>)}
-          </select>
+          </Select>
         )}
       </div>
 
@@ -568,7 +631,7 @@ export default function ActivationManagement() {
           <div style={card}><Empty icon={Megaphone} title="Aucune campagne pour l'instant" text="Créez votre première campagne : choisissez un client, ciblez les PDV, puis lancez les missions." /></div>
         ) : (
           <div style={{ display: "grid", gap: 12, gridTemplateColumns: "repeat(auto-fill, minmax(320px, 1fr))" }}>
-            {campaigns.map((c) => {
+            {pgCampaigns.rows.map((c) => {
               const done = c.missions_total ? Math.round(((c.missions_validated + c.missions_submitted + c.missions_rejected) / c.missions_total) * 100) : 0;
               return (
                 <div key={c.id} style={{ ...card, padding: 16, display: "flex", flexDirection: "column", gap: 10 }}>
@@ -580,6 +643,11 @@ export default function ActivationManagement() {
                     <Chip s={CAMPAIGN_STATUS[c.status]} />
                   </div>
                   <p style={{ fontSize: 11, color: C.muted }}>{fmtDate(c.start_date)} → {fmtDate(c.end_date)} · budget {fmtCFA(c.budget)}</p>
+                  {c.distributors?.length > 0 && (
+                    <p style={{ fontSize: 11, color: C.violet, fontWeight: 600 }}>
+                      {c.distributors.length} distributeur(s) secondaire(s) · objectif {goalText(c.goal_kind, Number(c.goal_value))} chacun
+                    </p>
+                  )}
                   <div>
                     <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, color: C.muted, marginBottom: 4 }}>
                       <span>{c.missions_validated} validées sur {c.missions_total}</span><span>{done} % traité</span>
@@ -587,9 +655,10 @@ export default function ActivationManagement() {
                     <Bar value={done} color={C.green} />
                   </div>
                   <div style={{ display: "flex", gap: 8, marginTop: "auto", flexWrap: "wrap" }}>
-                    <button style={btnGhost} onClick={() => { setSelectedId(c.id); setTab("missions"); }}>Ouvrir</button>
-                    {(c.status === "planifiee" || c.status === "brouillon") && <button style={btn(C.green)} onClick={() => launch(c.id)}><Play size={12} /> Lancer</button>}
-                    {c.status === "en_cours" && <button style={btnGhost} onClick={() => close(c.id)}><Flag size={12} /> Clôturer</button>}
+                    <button style={btnGhost} onClick={() => { setSelectedId(c.id); setTab(c.distributors?.length ? "distributeurs" : "missions"); }}>
+                      {c.distributors?.length ? "Suivre les distributeurs" : "Ouvrir"}</button>
+                    {(c.status === "planifiee" || c.status === "brouillon") && <Can module="activations" action="update"><button style={btn(C.green)} onClick={() => launch(c.id)}><Play size={12} /> Lancer</button></Can>}
+                    {c.status === "en_cours" && <Can module="activations" action="update"><button style={btnGhost} onClick={() => close(c.id)}><Flag size={12} /> Clôturer</button></Can>}
                   </div>
                 </div>
               );
@@ -597,6 +666,11 @@ export default function ActivationManagement() {
           </div>
         )
       )}
+      {tab === "campagnes" && pgCampaigns.pager}
+
+      {/* ── Suivi des distributeurs (campagne de distributeurs) ── */}
+      {tab === "distributeurs" && (selected ? <DistributorTracking campaignId={selected.id} />
+        : <div style={card}><Empty icon={Trophy} title="Choisissez une campagne" text="Le suivi des distributeurs de la campagne sélectionnée apparaît ici." /></div>)}
 
       {/* ── Missions ── */}
       {tab === "missions" && (
@@ -625,30 +699,44 @@ export default function ActivationManagement() {
                   <table style={{ width: "100%", fontSize: 13, borderCollapse: "collapse" }}>
                     <thead>
                       <tr style={{ borderBottom: `1px solid ${C.lineL}`, textAlign: "left" }}>
-                        {["PDV", "Commune", "Score", "Agent", "Statut", "Photos"].map((h) => (
-                          <th key={h} style={{ padding: "0 12px 10px 0", fontSize: 11, fontWeight: 700, color: C.muted }}>{h}</th>
+                        {["PDV", "Commune", "Score", "Agent", "Statut", "Photos", ""].map((h) => (
+                          <th key={h} style={thStyle}>{h}</th>
                         ))}
                       </tr>
                     </thead>
                     <tbody>
-                      {shownMissions.map((m) => (
-                        <tr key={m.id} style={{ borderBottom: `1px solid ${C.surface}` }}>
-                          <td style={{ padding: "10px 12px 10px 0", fontWeight: 600, color: C.text, whiteSpace: "nowrap" }}>{m.pos_name}</td>
+                      {pgMissions.rows.map((m) => (
+                        <React.Fragment key={m.id}>
+                        <tr onClick={() => setOpenMission(openMission === m.id ? null : m.id)}
+                          style={{ borderBottom: `1px solid ${C.surface}`, cursor: "pointer", background: openMission === m.id ? C.surface : undefined }}>
+                          <td style={{ padding: "10px 12px 10px 0", fontWeight: 600, color: C.text, whiteSpace: "nowrap" }}>{m.pos_name}
+                            {m.distributor_name && <span style={{ display: "block", fontSize: 11, fontWeight: 500, color: C.violet }}>servi par {m.distributor_name}</span>}</td>
                           <td style={{ padding: "10px 12px 10px 0", color: C.muted, fontSize: 12 }}>{m.commune}{m.quartier ? ` · ${m.quartier}` : ""}</td>
                           <td style={{ padding: "10px 12px 10px 0", fontWeight: 700, color: C.blueD }}>{m.match_score}</td>
                           <td style={{ padding: "10px 12px 10px 0" }}>
-                            <select aria-label={`Agent pour ${m.pos_name}`} value={m.agent ?? ""} disabled={m.status === "validee"}
+                            <Select aria-label={`Agent pour ${m.pos_name}`} value={m.agent ?? ""} disabled={m.status === "validee"}
+                              onClick={(e) => e.stopPropagation()}
                               onChange={(e) => assign(m.id, e.target.value)} style={{ ...input, height: 30, width: 170, fontSize: 12 }}>
                               <option value="">Non assignée</option>
                               {agents.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
-                            </select>
+                            </Select>
                           </td>
                           <td style={{ padding: "10px 12px 10px 0" }}><Chip s={MISSION_STATUS[m.status]} /></td>
-                          <td style={{ padding: "10px 0", fontSize: 12, color: C.muted }}>{m.proofs.length}/{selected.min_photos}</td>
+                          <td style={{ padding: "10px 12px 10px 0", fontSize: 12, color: C.muted }}>{m.proofs.length}/{selected.min_photos}</td>
+                          <td style={{ padding: "10px 0", fontSize: 12, color: C.blue, whiteSpace: "nowrap" }}>{openMission === m.id ? "Masquer" : "Détail"}</td>
                         </tr>
+                        {openMission === m.id && (
+                          <tr>
+                            <td colSpan={7} style={{ padding: "4px 0 16px", background: C.surface }}>
+                              <MissionDetail mission={m} campaign={selected} />
+                            </td>
+                          </tr>
+                        )}
+                        </React.Fragment>
                       ))}
                     </tbody>
                   </table>
+                  {pgMissions.pager}
                 </div>
               )}
             </>
@@ -707,13 +795,13 @@ export default function ActivationManagement() {
                   {rejecting === m.id ? (
                     <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                       <input autoFocus style={{ ...input, flex: 1, minWidth: 220 }} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Motif du rejet (visible par l'agent)" />
-                      <button style={btn(C.red)} disabled={!reason.trim()} onClick={() => reject(m.id)}><XCircle size={13} /> Confirmer le rejet</button>
+                      <Can module="activations" action="update"><button style={btn(C.red)} disabled={!reason.trim()} onClick={() => reject(m.id)}><XCircle size={13} /> Confirmer le rejet</button></Can>
                       <button style={btnGhost} onClick={() => { setRejecting(null); setReason(""); }}>Annuler</button>
                     </div>
                   ) : (
                     <div style={{ display: "flex", gap: 8 }}>
-                      <button style={btn(C.green)} onClick={() => validate(m.id)}><CheckCircle size={13} /> Valider la mission</button>
-                      <button style={btnGhost} onClick={() => setRejecting(m.id)}><XCircle size={13} /> Rejeter</button>
+                      <Can module="activations" action="update"><button style={btn(C.green)} onClick={() => validate(m.id)}><CheckCircle size={13} /> Valider la mission</button></Can>
+                      <Can module="activations" action="update"><button style={btnGhost} onClick={() => setRejecting(m.id)}><XCircle size={13} /> Rejeter</button></Can>
                     </div>
                   )}
                 </div>
@@ -775,6 +863,8 @@ export default function ActivationManagement() {
               </div>
             </div>
 
+            <Profitability campaignId={selected.id} />
+
             <div style={{ display: "flex", justifyContent: "flex-end" }}>
               <button onClick={exportMissions} style={btn(C.blue)}><Download size={13} /> Exporter les missions (CSV)</button>
             </div>
@@ -785,8 +875,46 @@ export default function ActivationManagement() {
       {wizard && (
         <CampaignWizard
           onClose={() => setWizard(false)}
-          onCreated={async (id) => { setWizard(false); await loadCampaigns(); setSelectedId(id); setTab("missions"); }}
+          onCreated={async (id, distributors) => { setWizard(false); await loadCampaigns(); setSelectedId(id); setTab(distributors ? "distributeurs" : "missions"); }}
         />
+      )}
+    </div>
+  );
+}
+
+interface Roi {
+  ready: boolean; reason?: string; activation_date?: string; window_days?: number;
+  activated?: { points: number; with_sales: number; sales_before: number; sales_after: number; growth: number | null };
+  control?: { points: number; with_sales: number; sales_before: number; sales_after: number; growth: number | null };
+  uplift_points?: number | null; incremental_sales?: number | null; cost?: number; roi?: number | null; reliable?: boolean;
+}
+
+/** Rentabilité : ventes en plus dues à la campagne (activés vs témoins, avant / après validation) et retour par franc investi. */
+function Profitability({ campaignId }: { campaignId: number }) {
+  const [roi, setRoi] = useState<Roi | null>(null);
+  useEffect(() => { setRoi(null); apiGet<Roi>(`/performance/campaigns/${campaignId}/roi/`).then(setRoi).catch(() => setRoi({ ready: false, reason: "Mesure indisponible." })); }, [campaignId]);
+  if (!roi) return null;
+  return (
+    <div style={{ ...card, padding: 16 }}>
+      <p style={{ fontSize: 13, fontWeight: 700, color: C.text, marginBottom: 4 }}>Rentabilité de la campagne</p>
+      {!roi.ready ? <p style={{ fontSize: 12, color: C.muted }}>{roi.reason}</p> : (
+        <>
+          <p style={{ fontSize: 11, color: C.muted, marginBottom: 12 }}>
+            Ventes des {roi.activated!.points} points activés, {roi.window_days} jours avant et après la validation des missions
+            ({fmtDate(roi.activation_date!)}), comparées à {roi.control!.points} points témoins des mêmes communes. Commandes et ventes directes des vendeurs-livreurs.
+          </p>
+          <div style={{ display: "grid", gap: 12, gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))" }}>
+            <Kpi label="Croissance des points activés" value={signed(roi.activated!.growth)} sub={`${fmtCFA(roi.activated!.sales_before)} → ${fmtCFA(roi.activated!.sales_after)}`} color={C.blueD} />
+            <Kpi label="Croissance des témoins" value={signed(roi.control!.growth)} sub={`${fmtCFA(roi.control!.sales_before)} → ${fmtCFA(roi.control!.sales_after)}`} color={C.muted} />
+            <Kpi label="Ventes en plus grâce à la campagne" value={roi.incremental_sales == null ? "—" : fmtCFA(roi.incremental_sales)} sub={roi.uplift_points == null ? "Pas de comparaison possible" : `Écart de croissance : ${signed(roi.uplift_points)}`} color={C.green} />
+            <Kpi label="Retour par franc investi" value={roi.roi == null ? "—" : `${String(roi.roi).replace(".", ",")} F`} sub={`Coût : ${fmtCFA(roi.cost ?? 0)}`} color={C.amber} />
+          </div>
+          {!roi.reliable && (
+            <p style={{ fontSize: 11, color: C.amber, marginTop: 10 }}>
+              Mesure indicative : il faut au moins 5 points activés et 5 témoins avec des ventes, et 14 jours de recul, pour une conclusion fiable.
+            </p>
+          )}
+        </>
       )}
     </div>
   );

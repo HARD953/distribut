@@ -7,20 +7,16 @@ import {
 import {
   Landmark, Search, Download, RefreshCw, Loader2, AlertTriangle, X, CheckCircle2, Clock,
   TrendingUp, TrendingDown, Minus, Store, ShieldCheck, ChevronLeft, ChevronRight, FileText,
-  Gauge, Wallet, Printer, Activity, Package, SlidersHorizontal, XCircle, Save,
+  Gauge, Wallet, Printer, Activity, Package, SlidersHorizontal, XCircle,
 } from "lucide-react";
 import { apiService } from "./ApiService";
+import FinancingDossierPanel from "./ui/FinancingDossierPanel";
+import { KpiCard, card, fmtCFA, P, thStyle, MiniStat, inputStyle as kitInput } from "./ui/kit";
+import { Select } from "./ui/inputs";
 
 /* ─────────────────────────────────────────────────────────────────────────
    Palette (cohérente avec AdminDashboard / LanfiaLinkDashboard)
    ───────────────────────────────────────────────────────────────────────── */
-const P = {
-  navy: "#0A1E2E", blue: "#1A8FD1", blueL: "#4FB3E8", blueD: "#0D6FAB", banner: "#0D4E7A",
-  pale: "#EDF5FA", surface: "#F0F5F9", warm: "#C0D4E6", warmL: "#D4E4F0",
-  text: "#0A1E2E", textSub: "#2A4A62", muted: "#5A7A92", mutedD: "#1A4A6A",
-  green: "#10B981", orange: "#F59E0B", red: "#EF4444", purple: "#8B5CF6", teal: "#14B8A6", gray: "#8AA6BA",
-};
-
 /* ─────────────────────────────────────────────────────────────────────────
    Statuts
    ───────────────────────────────────────────────────────────────────────── */
@@ -33,35 +29,39 @@ const ELIG: Record<EligKey, { label: string; short: string; bg: string; fg: stri
   insuffisant:  { label: "Données insuffisantes", short: "Insuffisant",  bg: "#EAF0F5", fg: "#3A5A72", dot: P.gray,   factor: 0,    hint: "Pas assez de commandes ou d'historique pour évaluer." },
 };
 
-type DossierKey = "aucun" | "preparation" | "transmis" | "approuve" | "decaisse" | "refuse" | "suspendu";
+type DossierKey = "aucun" | "preparation" | "transmis" | "approuve" | "decaisse" | "rembourse" | "refuse" | "suspendu";
 const DOSSIER: Record<DossierKey, { label: string; bg: string; fg: string }> = {
   aucun:       { label: "Non engagé",              bg: "#EAF0F5", fg: "#3A5A72" },
   preparation: { label: "Dossier en préparation",  bg: "#DDEBFA", fg: "#0A4A80" },
   transmis:    { label: "Transmis au partenaire",  bg: "#EADFFB", fg: "#4B2A94" },
   approuve:    { label: "Approuvé",                bg: "#DCF5EC", fg: "#044D38" },
   decaisse:    { label: "Décaissé",                bg: "#C8F0E2", fg: "#033728" },
+  rembourse:   { label: "Remboursé",               bg: "#DCF5EC", fg: "#044D38" },
   refuse:      { label: "Refusé",                  bg: "#FCE4DC", fg: "#7A2410" },
   suspendu:    { label: "Suspendu",                bg: "#FBEFD6", fg: "#7A4F00" },
 };
 const DOSSIER_KEYS = Object.keys(DOSSIER) as DossierKey[];
 
 interface DossierEntry {
-  status: DossierKey; requested: string; note: string; updatedAt: string;
+  id?: number; status: DossierKey; requested: string; note: string; updatedAt: string;
   history: { status: DossierKey; at: string }[];
 }
-const DOSSIER_STORAGE_KEY = "lanfialink_financement_dossiers_v1";
 
-// ── À remplacer par l'API le jour où le backend expose les dossiers ──────────
-function loadDossiers(): Record<number, DossierEntry> {
-  try {
-    const raw = typeof window !== "undefined" ? window.localStorage.getItem(DOSSIER_STORAGE_KEY) : null;
-    return raw ? JSON.parse(raw) : {};
-  } catch { return {}; }
+// ── Persistance : dossiers de financement du backend (/financing/dossiers/) ──
+interface ApiDossier {
+  id: number; point_of_sale: number; status: Exclude<DossierKey, "aucun">; requested_amount: string; note: string;
+  updated_at: string; history: { status: DossierKey; at: string }[];
 }
-function saveDossier(all: Record<number, DossierEntry>) {
-  try { window.localStorage.setItem(DOSSIER_STORAGE_KEY, JSON.stringify(all)); } catch { /* quota / mode privé */ }
+async function loadDossiers(): Promise<Record<number, DossierEntry>> {
+  const list = await fetchAll<ApiDossier>("/financing/dossiers/");
+  const byPos: Record<number, DossierEntry> = {};
+  for (const d of list) {               // trié du plus récent au plus ancien : on garde le dernier dossier par PDV
+    if (byPos[d.point_of_sale]) continue;
+    byPos[d.point_of_sale] = { id: d.id, status: d.status, requested: d.requested_amount, note: d.note,
+      updatedAt: d.updated_at, history: d.history };
+  }
+  return byPos;
 }
-
 /* ─────────────────────────────────────────────────────────────────────────
    Types
    ───────────────────────────────────────────────────────────────────────── */
@@ -69,6 +69,8 @@ type OrderStatus = "pending" | "confirmed" | "shipped" | "delivered" | "cancelle
 interface RawOrder {
   id: number; point_of_sale?: number | null;
   point_of_sale_details?: { id: number; name?: string; address?: string; owner?: string; phone?: string; nature?: any } | null;
+  buyer_pos?: number | null;
+  buyer_pos_details?: { id: number; name?: string } | null;
   status: OrderStatus; total: string; date: string; delivery_date?: string | null;
   items?: { product_name?: string; name?: string; product_variant?: { product?: { name?: string } }; total?: string; quantity?: number }[];
 }
@@ -101,7 +103,7 @@ interface Config { periodDays: number | null; benchmarkMonthly: number; multiple
 const DAY = 86400000;
 const num = (v: any) => { const n = parseFloat(String(v ?? 0)); return Number.isFinite(n) ? n : 0; };
 const money = (v: number) =>
-  new Intl.NumberFormat("fr-FR", { style: "currency", currency: "XOF", minimumFractionDigits: 0 }).format(Math.round(v || 0));
+  fmtCFA(Math.round(v || 0));
 const compact = (v: number) => {
   if (v >= 1e9) return `${(v / 1e9).toFixed(1).replace(".", ",")} Md`;
   if (v >= 1e6) return `${(v / 1e6).toFixed(1).replace(".", ",")} M`;
@@ -121,6 +123,8 @@ const normalizeNature = (raw: any): string => {
 const natureLabel = (n: string) =>
   n === "distributeur_secondaire" ? "Distributeur secondaire" : n === "pdv" ? "Point de vente" : n ? n.replace(/_/g, " ") : "—";
 const orderTimestamp = (o: RawOrder) => new Date(o.date).getTime();
+// Le financement évalue l'acheteur : la boutique qui a passé la commande (sinon le point de vente de la commande).
+const buyerIdOf = (o: RawOrder) => o.buyer_pos ?? o.buyer_pos_details?.id ?? o.point_of_sale ?? o.point_of_sale_details?.id;
 
 const STATUS_LABEL: Record<OrderStatus, { label: string; bg: string; fg: string }> = {
   pending:   { label: "En attente", bg: "#FBEFD6", fg: "#7A4F00" },
@@ -141,7 +145,7 @@ async function fetchAll<T>(path: string): Promise<T[]> {
   let guard = 0;
   while (next && guard++ < 50) {
     const token = typeof window !== "undefined" ? window.localStorage.getItem("access") : null;
-    const r = await fetch(next, { headers: token ? { Authorization: `Bearer ${token}`, "Content-Type": "application/json" } : {} });
+    const r = await fetch(next, { headers: token ? { "X-Client-App": "dashboard", Authorization: `Bearer ${token}`, "Content-Type": "application/json" } : {} });
     if (!r.ok) break;
     json = await r.json();
     out.push(...extractList<T>(json));
@@ -302,11 +306,8 @@ function buildProfile(base: PosBase, orders: RawOrder[], cfg: Config, now: numbe
 /* ─────────────────────────────────────────────────────────────────────────
    Petits composants UI
    ───────────────────────────────────────────────────────────────────────── */
-const card: React.CSSProperties = { background: "#fff", border: `1px solid ${P.warmL}`, borderRadius: 16, boxShadow: "0 1px 6px rgba(13,80,140,0.06)" };
-const inputStyle: React.CSSProperties = {
-  height: 36, borderRadius: 10, padding: "0 10px", fontSize: 13, background: "#fff",
-  border: `1.5px solid ${P.warm}`, color: P.text, outline: "none", fontFamily: "inherit",
-};
+// Carte commune (ui/kit) : même aspect dans tous les modules.
+const inputStyle: React.CSSProperties = { ...kitInput, width: "auto" };
 
 const Pill = ({ bg, fg, children, dot }: { bg: string; fg: string; children: React.ReactNode; dot?: string }) => (
   <span style={{ display: "inline-flex", alignItems: "center", gap: 5, padding: "3px 9px", borderRadius: 9999, fontSize: 11, fontWeight: 700, background: bg, color: fg, whiteSpace: "nowrap" }}>
@@ -343,42 +344,16 @@ function Trend({ pct }: { pct: number | null }) {
   );
 }
 
-function Kpi({ icon: Icon, label, value, sub, color }: { icon: any; label: string; value: string | number; sub?: string; color: string }) {
-  return (
-    <div style={{ ...card, padding: 16, display: "flex", justifyContent: "space-between", gap: 10 }}>
-      <div style={{ minWidth: 0 }}>
-        <p style={{ fontSize: 11, fontWeight: 700, color: P.muted, margin: 0 }}>{label}</p>
-        <p style={{ fontSize: 24, fontWeight: 800, color: P.text, margin: "6px 0 0", fontVariantNumeric: "tabular-nums" }}>{value}</p>
-        {sub && <p style={{ fontSize: 11, color: P.muted, margin: "3px 0 0" }}>{sub}</p>}
-      </div>
-      <div style={{ width: 40, height: 40, borderRadius: 11, background: `${color}1A`, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
-        <Icon size={18} style={{ color }} />
-      </div>
-    </div>
-  );
-}
-
-function Stat({ label, value, sub }: { label: string; value: React.ReactNode; sub?: string }) {
-  return (
-    <div style={{ background: P.pale, border: `1px solid ${P.warmL}`, borderRadius: 12, padding: "10px 12px" }}>
-      <p style={{ fontSize: 10, fontWeight: 700, color: P.muted, margin: 0 }}>{label}</p>
-      <p style={{ fontSize: 16, fontWeight: 800, color: P.text, margin: "3px 0 0" }}>{value}</p>
-      {sub && <p style={{ fontSize: 10, color: P.muted, margin: "2px 0 0" }}>{sub}</p>}
-    </div>
-  );
-}
+const Kpi = KpiCard;
 
 /* ─────────────────────────────────────────────────────────────────────────
    Fiche de financement d'un PDV (panneau détaillé)
    ───────────────────────────────────────────────────────────────────────── */
-function FicheFinancement({ p, cfg, dossier, onSave, onClose }: {
+function FicheFinancement({ p, cfg, dossier, onChanged, onClose }: {
   p: Profile; cfg: Config; dossier: DossierEntry | undefined;
-  onSave: (entry: DossierEntry) => void; onClose: () => void;
+  onChanged: () => void; onClose: () => void;
 }) {
-  const [status, setStatus] = useState<DossierKey>(dossier?.status ?? "aucun");
-  const [requested, setRequested] = useState(dossier?.requested ?? "");
-  const [note, setNote] = useState(dossier?.note ?? "");
-  const [saved, setSaved] = useState(false);
+  const status: DossierKey = dossier?.status ?? "aucun";
   const [tab, setTab] = useState<"analyse" | "transactions">("analyse");
 
   useEffect(() => {
@@ -387,19 +362,6 @@ function FicheFinancement({ p, cfg, dossier, onSave, onClose }: {
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
-  const handleSave = () => {
-    const now = new Date().toISOString();
-    const changed = status !== (dossier?.status ?? "aucun");
-    onSave({
-      status, requested, note, updatedAt: now,
-      history: changed || !dossier ? [...(dossier?.history ?? []), { status, at: now }] : dossier.history,
-    });
-    setSaved(true);
-    setTimeout(() => setSaved(false), 1800);
-  };
-
-  const requestedNum = num(requested);
-  const overCeiling = requestedNum > 0 && p.ceiling > 0 && requestedNum > p.ceiling;
   const passed = p.checks.filter((c) => c.ok).length;
 
   const handlePrint = () => {
@@ -407,8 +369,8 @@ function FicheFinancement({ p, cfg, dossier, onSave, onClose }: {
     if (!w) return;
     const esc = (s: any) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" } as any)[c]);
     w.document.write(`<!DOCTYPE html><html><head><title>Fiche financement - ${esc(p.name)}</title>
-      <style>body{font-family:system-ui,sans-serif;padding:28px;color:#0A1E2E}h1{color:#0D6FAB;margin:0 0 4px}
-      table{width:100%;border-collapse:collapse;margin:10px 0 18px;font-size:13px}th,td{border:1px solid #C0D4E6;padding:7px 9px;text-align:left}th{background:#EDF5FA}
+      <style>body{font-family:system-ui,sans-serif;padding:28px;color:#0A1E2E}h1{color:var(--lf-blue-d,#0D6FAB);margin:0 0 4px}
+      table{width:100%;border-collapse:collapse;margin:10px 0 18px;font-size:13px}th,td{border:1px solid var(--lf-line,#C0D4E6);padding:7px 9px;text-align:left}th{background:var(--lf-pale,#EDF5FA)}
       .k{display:inline-block;margin:0 14px 8px 0}.k b{display:block;font-size:18px}</style></head><body>
       <h1>${esc(p.name)}</h1><p>${esc(natureLabel(p.nature))} · ${esc(p.commune)} ${esc(p.quartier)} · ${esc(p.owner)} ${esc(p.phone)}</p>
       <p><strong>Pré-éligibilité :</strong> ${esc(ELIG[p.elig].label)} (score ${p.finScore}/100) · <strong>Dossier :</strong> ${esc(DOSSIER[status].label)}</p>
@@ -472,20 +434,20 @@ function FicheFinancement({ p, cfg, dossier, onSave, onClose }: {
           {tab === "analyse" && (<>
             {/* Indicateurs clés */}
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 10 }}>
-              <Stat label="Commandes valides" value={p.nbValid} sub={`${p.nbCancelled} annulée(s)`} />
-              <Stat label="Fréquence" value={`${p.ordersPerMonth.toFixed(1)} / mois`} sub={p.avgIntervalDays !== null ? `1 commande tous les ${p.avgIntervalDays.toFixed(0)} j` : "Intervalle non mesurable"} />
-              <Stat label="Volume d'achat" value={money(p.gmv)} sub={`Panier moyen ${money(p.avgBasket)}`} />
-              <Stat label="Moyenne mensuelle" value={money(p.avgMonthlyGmv)} />
-              <Stat label="Tendance 90 j" value={<Trend pct={p.growthPct} />} />
-              <Stat label="Dernière commande" value={p.daysSinceLast === null ? "—" : `Il y a ${p.daysSinceLast} j`} sub={fdate(p.lastOrderDate)} />
-              <Stat label="Livraison" value={`${(p.deliveredRate * 100).toFixed(0)} % livrées`} sub={p.avgLeadDays !== null ? `Délai moyen ${p.avgLeadDays.toFixed(0)} j` : undefined} />
-              <Stat label="Diversité produits" value={p.distinctProducts} sub={p.topProduct ? `Top : ${p.topProduct.name} (${(p.topProduct.share * 100).toFixed(0)} %)` : undefined} />
+              <MiniStat label="Commandes valides" value={p.nbValid} sub={`${p.nbCancelled} annulée(s)`} />
+              <MiniStat label="Fréquence" value={`${p.ordersPerMonth.toFixed(1)} / mois`} sub={p.avgIntervalDays !== null ? `1 commande tous les ${p.avgIntervalDays.toFixed(0)} j` : "Intervalle non mesurable"} />
+              <MiniStat label="Volume d'achat" value={money(p.gmv)} sub={`Panier moyen ${money(p.avgBasket)}`} />
+              <MiniStat label="Moyenne mensuelle" value={money(p.avgMonthlyGmv)} />
+              <MiniStat label="Tendance 90 j" value={<Trend pct={p.growthPct} />} />
+              <MiniStat label="Dernière commande" value={p.daysSinceLast === null ? "—" : `Il y a ${p.daysSinceLast} j`} sub={fdate(p.lastOrderDate)} />
+              <MiniStat label="Livraison" value={`${(p.deliveredRate * 100).toFixed(0)} % livrées`} sub={p.avgLeadDays !== null ? `Délai moyen ${p.avgLeadDays.toFixed(0)} j` : undefined} />
+              <MiniStat label="Diversité produits" value={p.distinctProducts} sub={p.topProduct ? `Top : ${p.topProduct.name} (${(p.topProduct.share * 100).toFixed(0)} %)` : undefined} />
             </div>
 
             {/* Graphique */}
             <div style={{ ...card, padding: 16 }}>
               <p style={{ fontSize: 13, fontWeight: 700, color: P.text, margin: "0 0 2px" }}>Rythme des commandes — 12 derniers mois</p>
-              <p style={{ fontSize: 11, color: P.muted, margin: "0 0 10px" }}>Barres : volume d'achat (XOF) · Ligne : nombre de commandes</p>
+              <p style={{ fontSize: 11, color: P.muted, margin: "0 0 10px" }}>Barres : volume d'achat (FCFA) · Ligne : nombre de commandes</p>
               <div style={{ height: 230 }}>
                 <ResponsiveContainer width="100%" height="100%">
                   <ComposedChart data={p.monthly} margin={{ top: 6, right: 6, left: -10, bottom: 0 }}>
@@ -567,48 +529,8 @@ function FicheFinancement({ p, cfg, dossier, onSave, onClose }: {
                 Plafond indicatif de stock financé : <strong style={{ color: P.text }}>{money(p.ceiling)}</strong>
                 {" "}(moyenne mensuelle × {cfg.multiple} × coefficient {ELIG[p.elig].factor}). C'est une aide à la décision : le montant final revient au partenaire financier.
               </p>
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 12 }}>
-                <label style={{ fontSize: 11, fontWeight: 700, color: P.mutedD, display: "flex", flexDirection: "column", gap: 5 }}>
-                  Statut du dossier
-                  <select value={status} onChange={(e) => setStatus(e.target.value as DossierKey)} style={{ ...inputStyle, width: "100%" }}>
-                    {DOSSIER_KEYS.map((k) => <option key={k} value={k}>{DOSSIER[k].label}</option>)}
-                  </select>
-                </label>
-                <label style={{ fontSize: 11, fontWeight: 700, color: P.mutedD, display: "flex", flexDirection: "column", gap: 5 }}>
-                  Montant demandé (XOF)
-                  <input type="number" min={0} value={requested} onChange={(e) => setRequested(e.target.value)} placeholder="Ex : 2000000" style={{ ...inputStyle, width: "100%" }} />
-                </label>
-              </div>
-              {overCeiling && (
-                <p style={{ fontSize: 12, color: "#8A2410", background: "#FEF0ED", borderRadius: 8, padding: "7px 10px", margin: "10px 0 0" }}>
-                  Le montant demandé dépasse le plafond indicatif de {money(requestedNum - p.ceiling)}.
-                </p>
-              )}
-              <label style={{ fontSize: 11, fontWeight: 700, color: P.mutedD, display: "flex", flexDirection: "column", gap: 5, marginTop: 12 }}>
-                Notes (décision, garanties, conditions…)
-                <textarea value={note} onChange={(e) => setNote(e.target.value)} rows={3}
-                          style={{ ...inputStyle, height: "auto", padding: "8px 10px", resize: "vertical", width: "100%" }} />
-              </label>
-              <div style={{ display: "flex", alignItems: "center", gap: 12, marginTop: 12, flexWrap: "wrap" }}>
-                <button onClick={handleSave}
-                        style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: "9px 16px", borderRadius: 10, border: "none", background: P.blue, color: "#fff", fontWeight: 700, fontSize: 12, cursor: "pointer", fontFamily: "inherit" }}>
-                  <Save size={13} /> Enregistrer le dossier
-                </button>
-                {saved && <span style={{ fontSize: 12, color: "#047857", fontWeight: 700 }}>Dossier enregistré</span>}
-                {dossier?.updatedAt && <span style={{ fontSize: 11, color: P.muted }}>Dernière mise à jour : {new Date(dossier.updatedAt).toLocaleString("fr-FR")}</span>}
-              </div>
-              {dossier && dossier.history.length > 0 && (
-                <div style={{ marginTop: 14, borderTop: `1px solid ${P.surface}`, paddingTop: 10 }}>
-                  <p style={{ fontSize: 11, fontWeight: 700, color: P.muted, margin: "0 0 6px" }}>Historique des statuts</p>
-                  <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-                    {[...dossier.history].reverse().map((h, i) => (
-                      <div key={i} style={{ display: "flex", gap: 10, alignItems: "center", fontSize: 11, color: P.muted }}>
-                        <span style={{ width: 120 }}>{new Date(h.at).toLocaleDateString("fr-FR")}</span><DossierPill k={h.status} />
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
+              <FinancingDossierPanel posId={p.id} dossierId={dossier?.id} knownStatus={dossier?.status} ceiling={p.ceiling}
+                orders={p.orders.map((o) => ({ date: o.date, total: o.total, status: o.status }))} onChanged={onChanged} />
             </div>
           </>)}
 
@@ -619,7 +541,7 @@ function FicheFinancement({ p, cfg, dossier, onSave, onClose }: {
                   <thead>
                     <tr style={{ background: P.surface }}>
                       {["Commande", "Date", "Livraison prévue", "Statut", "Articles", "Total", "Écart précédente"].map((h) => (
-                        <th key={h} style={{ padding: "10px 14px", textAlign: "left", fontSize: 10, fontWeight: 700, color: P.muted, whiteSpace: "nowrap" }}>{h}</th>
+                        <th key={h} style={{ ...thStyle, textAlign: "left" }}>{h}</th>
                       ))}
                     </tr>
                   </thead>
@@ -683,7 +605,10 @@ export default function FinancementManagement() {
   const [page, setPage] = useState(1);
   const [selectedId, setSelectedId] = useState<number | null>(null);
 
-  useEffect(() => { setDossiers(loadDossiers()); }, []);
+  const reloadDossiers = useCallback(async () => {
+    try { setDossiers(await loadDossiers()); } catch (e: any) { setError(e.message || "Impossible de charger les dossiers."); }
+  }, []);
+  useEffect(() => { reloadDossiers(); }, [reloadDossiers]);
 
   const load = useCallback(async () => {
     setLoading(true); setError(null);
@@ -730,9 +655,9 @@ export default function FinancementManagement() {
         ancienneteAnnees: num(a.anciennete_annees), potentielLabel: a.potentiel_label || "" });
     });
     orders.forEach((o) => {
-      const id = o.point_of_sale ?? o.point_of_sale_details?.id;
+      const id = buyerIdOf(o);
       if (id == null) return;
-      const d = o.point_of_sale_details;
+      const d = o.buyer_pos_details ? { ...o.buyer_pos_details, owner: "", phone: "", address: "", nature: "pdv" } : o.point_of_sale_details;
       const b = map.get(id) ?? blank(id);
       map.set(id, { ...b, name: b.name.startsWith("PDV #") && d?.name ? d.name : b.name,
         owner: b.owner || d?.owner || "", phone: b.phone || d?.phone || "", address: b.address || d?.address || "",
@@ -744,7 +669,7 @@ export default function FinancementManagement() {
   const ordersByPos = useMemo(() => {
     const m = new Map<number, RawOrder[]>();
     orders.forEach((o) => {
-      const id = o.point_of_sale ?? o.point_of_sale_details?.id;
+      const id = buyerIdOf(o);
       if (id == null) return;
       if (!m.has(id)) m.set(id, []);
       m.get(id)!.push(o);
@@ -796,14 +721,10 @@ export default function FinancementManagement() {
 
   const selected = useMemo(() => profiles.find((p) => p.id === selectedId) ?? null, [profiles, selectedId]);
 
-  const handleSaveDossier = (id: number, entry: DossierEntry) => {
-    setDossiers((prev) => { const next = { ...prev, [id]: entry }; saveDossier(next); return next; });
-  };
-
   const exportCsv = () => {
-    const head = ["PDV", "Nature", "Commune", "Quartier", "Pré-éligibilité", "Score", "Statut dossier", "Montant demandé (XOF)",
-      "Commandes valides", "Annulées", "Commandes / mois", "Intervalle moyen (j)", "Volume période (XOF)", "Moyenne mensuelle (XOF)",
-      "Tendance 90j (%)", "Dernière commande", "Jours depuis dernière", "Taux livraison (%)", "Taux annulation (%)", "Plafond indicatif (XOF)"];
+    const head = ["PDV", "Nature", "Commune", "Quartier", "Pré-éligibilité", "Score", "Statut dossier", "Montant demandé (FCFA)",
+      "Commandes valides", "Annulées", "Commandes / mois", "Intervalle moyen (j)", "Volume période (FCFA)", "Moyenne mensuelle (FCFA)",
+      "Tendance 90j (%)", "Dernière commande", "Jours depuis dernière", "Taux livraison (%)", "Taux annulation (%)", "Plafond indicatif (FCFA)"];
     const rows = filtered.map((p) => [p.name, natureLabel(p.nature), p.commune, p.quartier, ELIG[p.elig].label, p.finScore, DOSSIER[dossierOf(p.id)].label,
       dossiers[p.id]?.requested ?? "", p.nbValid, p.nbCancelled, p.ordersPerMonth.toFixed(2), p.avgIntervalDays?.toFixed(1) ?? "",
       Math.round(p.gmv), Math.round(p.avgMonthlyGmv), p.growthPct?.toFixed(0) ?? "", fdate(p.lastOrderDate), p.daysSinceLast ?? "",
@@ -881,8 +802,8 @@ export default function FinancementManagement() {
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: 12 }}>
         <Kpi icon={Store} label="PDV analysés" value={profiles.length} sub={`${orders.length} commandes au total`} color={P.blue} />
         <Kpi icon={CheckCircle2} label="Éligibles ou sous conditions" value={counts.eligible + counts.conditions} sub={`${counts.eligible} éligibles · ${counts.conditions} sous conditions`} color={P.green} />
-        <Kpi icon={Activity} label="Volume d'achat (période)" value={`${compact(totalGmv)} XOF`} sub={periodDays ? `${periodDays} derniers jours` : "Tout l'historique"} color={P.purple} />
-        <Kpi icon={Wallet} label="Plafond indicatif cumulé" value={`${compact(potentialCeiling)} XOF`} sub="Somme des plafonds éligibles" color={P.orange} />
+        <Kpi icon={Activity} label="Volume d'achat (période)" value={`${compact(totalGmv)} FCFA`} sub={periodDays ? `${periodDays} derniers jours` : "Tout l'historique"} color={P.purple} />
+        <Kpi icon={Wallet} label="Plafond indicatif cumulé" value={`${compact(potentialCeiling)} FCFA`} sub="Somme des plafonds éligibles" color={P.orange} />
       </div>
 
       {/* Pré-éligibilité */}
@@ -892,7 +813,7 @@ export default function FinancementManagement() {
           {statBtn("all", "Tous", profiles.length)}
           {(Object.keys(ELIG) as EligKey[]).map((k) => statBtn(k, ELIG[k].short, counts[k], ELIG[k].dot))}
         </div>
-        <p style={{ fontSize: 11, fontWeight: 700, color: P.muted, margin: "14px 0 8px" }}>Pipeline des dossiers (suivi manuel)</p>
+        <p style={{ fontSize: 11, fontWeight: 700, color: P.muted, margin: "14px 0 8px" }}>Pipeline des dossiers partenaires</p>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
           {DOSSIER_KEYS.map((k) => {
             const active = dossierFilter === k;
@@ -915,24 +836,24 @@ export default function FinancementManagement() {
             <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Rechercher un PDV, une commune, un propriétaire…"
                    style={{ ...inputStyle, width: "100%", paddingLeft: 32 }} />
           </div>
-          <select value={natureFilter} onChange={(e) => setNatureFilter(e.target.value as any)} style={inputStyle} aria-label="Nature du point de vente">
+          <Select value={natureFilter} onChange={(e) => setNatureFilter(e.target.value as any)} style={inputStyle} aria-label="Nature du point de vente">
             <option value="all">Toutes natures</option>
             <option value="distributeur_secondaire">Distributeurs secondaires</option>
             <option value="pdv">Points de vente</option>
-          </select>
-          <select value={periodDays ?? "all"} onChange={(e) => setPeriodDays(e.target.value === "all" ? null : Number(e.target.value))} style={inputStyle} aria-label="Période d'analyse">
+          </Select>
+          <Select value={periodDays ?? "all"} onChange={(e) => setPeriodDays(e.target.value === "all" ? null : Number(e.target.value))} style={inputStyle} aria-label="Période d'analyse">
             <option value="90">90 derniers jours</option>
             <option value="180">180 derniers jours</option>
             <option value="365">12 derniers mois</option>
             <option value="all">Tout l'historique</option>
-          </select>
-          <select value={sortKey} onChange={(e) => setSortKey(e.target.value as SortKey)} style={inputStyle} aria-label="Tri">
+          </Select>
+          <Select value={sortKey} onChange={(e) => setSortKey(e.target.value as SortKey)} style={inputStyle} aria-label="Tri">
             <option value="score">Trier : score</option>
             <option value="gmv">Trier : volume d'achat</option>
             <option value="frequence">Trier : fréquence</option>
             <option value="recence">Trier : activité récente</option>
             <option value="plafond">Trier : plafond indicatif</option>
-          </select>
+          </Select>
           <button onClick={() => setShowParams((s) => !s)}
                   style={{ display: "inline-flex", alignItems: "center", gap: 6, height: 36, padding: "0 12px", borderRadius: 10, border: `1.5px solid ${showParams ? P.blue : P.warm}`, background: showParams ? P.pale : "#fff", color: P.mutedD, fontWeight: 700, fontSize: 12, cursor: "pointer", fontFamily: "inherit" }}>
             <SlidersHorizontal size={13} /> Paramètres du score
@@ -945,7 +866,7 @@ export default function FinancementManagement() {
         {showParams && (
           <div style={{ marginTop: 12, paddingTop: 12, borderTop: `1px solid ${P.surface}`, display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: 14 }}>
             <label style={{ fontSize: 11, fontWeight: 700, color: P.mutedD, display: "flex", flexDirection: "column", gap: 5 }}>
-              Volume mensuel de référence (XOF) — vaut 100 points
+              Volume mensuel de référence (FCFA) — vaut 100 points
               <input type="number" min={1} step={50000} value={benchmarkMonthly} onChange={(e) => setBenchmarkMonthly(Math.max(1, Number(e.target.value) || 1))} style={{ ...inputStyle, width: "100%" }} />
             </label>
             <label style={{ fontSize: 11, fontWeight: 700, color: P.mutedD, display: "flex", flexDirection: "column", gap: 5 }}>
@@ -966,7 +887,7 @@ export default function FinancementManagement() {
             <thead>
               <tr style={{ background: P.surface, borderBottom: `1px solid ${P.warmL}` }}>
                 {["Point de vente", "Score", "Pré-éligibilité", "Dossier", "Commandes", "Fréquence", "Volume période", "Tendance", "Dernière cmd", "Plafond indicatif", ""].map((h) => (
-                  <th key={h} style={{ padding: "11px 14px", textAlign: "left", fontSize: 10, fontWeight: 700, color: P.muted, whiteSpace: "nowrap" }}>{h}</th>
+                  <th key={h} style={{ ...thStyle, textAlign: "left" }}>{h}</th>
                 ))}
               </tr>
             </thead>
@@ -1034,7 +955,7 @@ export default function FinancementManagement() {
       <div style={{ ...card, padding: "10px 14px", display: "flex", gap: 8, alignItems: "flex-start", fontSize: 11, color: P.muted, lineHeight: 1.5 }}>
         <Clock size={13} style={{ flexShrink: 0, marginTop: 1 }} />
         <span>
-          Les commandes annulées sont exclues du volume et de la fréquence, mais comptent dans le taux d'annulation. Les statuts de dossier sont enregistrés pour l'instant dans ce navigateur ; ils seront partagés entre utilisateurs une fois reliés à l'API.
+          Les commandes annulées sont exclues du volume et de la fréquence, mais comptent dans le taux d'annulation. Les dossiers et leurs étapes (transmission, retour du partenaire, décaissement, remboursements) sont enregistrés côté serveur.
         </span>
       </div>
 
@@ -1042,7 +963,7 @@ export default function FinancementManagement() {
         <FicheFinancement
           key={selected.id}
           p={selected} cfg={cfg} dossier={dossiers[selected.id]}
-          onSave={(entry) => handleSaveDossier(selected.id, entry)}
+          onChanged={reloadDossiers}
           onClose={() => setSelectedId(null)}
         />
       )}

@@ -1,11 +1,13 @@
 "use client";
 import React, { useState, useCallback, useEffect, useRef } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useAuth } from "./AuthContext";
 import {
   Eye,
   EyeOff,
   Lock,
+  ArrowLeft,
   ArrowRight,
   Loader2,
   AlertTriangle,
@@ -661,6 +663,9 @@ const LoginPage: React.FC = () => {
               boxShadow: "0 24px 60px -24px rgba(13,60,100,.28)",
             }}
           >
+            <Link href="/" className="mb-4 inline-flex items-center gap-1.5 text-[12.5px] font-semibold hover:underline" style={{ color: "#0D6FAB" }}>
+              <ArrowLeft size={14} aria-hidden /> Découvrir LanfiaLink
+            </Link>
             <h2 className="font-bold tracking-tight mb-2" style={{ fontSize: 26, color: "#0D1B2A" }}>
               Connexion
             </h2>

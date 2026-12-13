@@ -8,10 +8,15 @@ import React, {
 } from "react";
 import { apiService } from "./ApiService";
 
-interface User {
+/** Utilisateur connecté, tel que renvoyé par /api/me/. */
+export interface User {
   id: number;
   username: string;
   email: string;
+  first_name?: string;
+  last_name?: string;
+  is_superuser?: boolean;
+  profile?: { phone?: string | null; location?: string | null; avatar?: string | null; role?: { name: string } | null } | null;
 }
 
 interface AuthContextType {
@@ -22,6 +27,8 @@ interface AuthContextType {
   logout: () => void;
   refreshToken: () => Promise<string>;
   checkAuthStatus: () => Promise<void>;
+  /** Remplace l'utilisateur affiché après une modification du profil (menu Configuration). */
+  setCurrentUser: (user: User) => void;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -47,46 +54,33 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
     checkAuthStatus();
   }, []);
 
-const checkAuthStatus = async () => {
-  try {
-    const token = localStorage.getItem("access");
-    if (!token) {
-      setIsLoading(false);
-      return;
-    }
+  const storeUser = (userData: User) => {
+    localStorage.setItem("user_data", JSON.stringify(userData));
+    setUser(userData);
+  };
 
-    // UTILISEZ UN ENDPOINT QUI EXISTE DANS VOTRE API
-    // Essayez d'abord /users/ qui existe dans ApiService
-    const response = await apiService.get("/users/");
-    
-    if (response.ok) {
-      const usersData = await response.json();
-      
-      // Si /users/ retourne une liste, prenez le premier user ou cherchez le current user
-      if (Array.isArray(usersData) && usersData.length > 0) {
-        const userData: User = usersData[0]; // ou trouvez l'user par ID
-        localStorage.setItem("user_data", JSON.stringify(userData));
-        setUser(userData);
-      } else if (usersData.id) {
-        // Si c'est un objet user direct
-        const userData: User = usersData;
-        localStorage.setItem("user_data", JSON.stringify(userData));
-        setUser(userData);
-      } else {
-        throw new Error("Invalid user data format");
+  // Session : l'utilisateur connecté vient de /me/. Seul un refus d'authentification (401) déconnecte ;
+  // une panne réseau garde la session et le dernier profil connu.
+  const checkAuthStatus = async () => {
+    try {
+      if (!localStorage.getItem("access")) return;
+      const response = await apiService.get("/me/");
+      if (response.ok) {
+        storeUser(await response.json());
+      } else if (response.status === 401) {
+        localStorage.removeItem("access");
+        localStorage.removeItem("refresh");
+        localStorage.removeItem("user_data");
+        setUser(null);
       }
-    } else {
-      localStorage.clear();
-      setUser(null);
+    } catch (err) {
+      console.warn("Vérification de session impossible :", err);
+      const cached = localStorage.getItem("user_data");
+      if (cached) setUser(JSON.parse(cached));
+    } finally {
+      setIsLoading(false);
     }
-  } catch (err) {
-    console.error("Auth check failed:", err);
-    localStorage.clear();
-    setUser(null);
-  } finally {
-    setIsLoading(false);
-  }
-};
+  };
 
   const login = async (
     username: string,
@@ -108,14 +102,13 @@ const checkAuthStatus = async () => {
         localStorage.setItem("refresh", data.refresh);
       }
 
-      const userResponse = await apiService.get("/users/");
+      const userResponse = await apiService.get("/me/");
       if (!userResponse.ok) {
-        throw new Error("Failed to fetch user data");
+        throw new Error("Impossible de charger votre profil");
       }
 
       const userData: User = await userResponse.json();
-      localStorage.setItem("user_data", JSON.stringify(userData));
-      setUser(userData);
+      storeUser(userData);
 
       return { success: true, data: userData };
     } catch (err: any) {
@@ -128,6 +121,8 @@ const checkAuthStatus = async () => {
   };
 
   const logout = () => {
+    // Trace la déconnexion (journal des connexions), sans attendre la réponse
+    if (localStorage.getItem("access")) apiService.post("/auth/logout/", {}).catch(() => undefined);
     localStorage.clear();
     setUser(null);
     setError(null);
@@ -161,6 +156,7 @@ const checkAuthStatus = async () => {
     logout,
     refreshToken,
     checkAuthStatus,
+    setCurrentUser: storeUser,
   };
 
   return (

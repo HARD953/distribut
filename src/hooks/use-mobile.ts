@@ -17,3 +17,20 @@ export function useIsMobile() {
 
   return !!isMobile
 }
+
+/** Vrai à partir de la largeur « lg » de Tailwind (1024 px), comme la mise en page du dashboard. */
+export function useIsDesktop() {
+  const [isDesktop, setIsDesktop] = React.useState(
+    () => typeof window === "undefined" || window.matchMedia("(min-width: 1024px)").matches
+  )
+
+  React.useEffect(() => {
+    const mql = window.matchMedia("(min-width: 1024px)")
+    const onChange = () => setIsDesktop(mql.matches)
+    mql.addEventListener("change", onChange)
+    onChange()
+    return () => mql.removeEventListener("change", onChange)
+  }, [])
+
+  return isDesktop
+}

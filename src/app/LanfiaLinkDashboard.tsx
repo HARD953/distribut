@@ -1,6 +1,7 @@
 "use client";
 // components/dashboard/LanfiaLinkDashboard.tsx
-// Analyse POS : direction, marketing, opérations, ciblage business, Merchant Graph, carte, fiche PDV.
+// Marché terrain › Analyse des points de vente : direction, marketing, opérations, ciblage business,
+// Merchant Graph, carte et fiche PDV, sur toute la base des boutiques visible par le compte (selon l'offre).
 // Même langage visuel que les vues Activations, Analytiques, Découpage et Géolocalisation.
 
 import React, { useMemo, useState, useEffect, useCallback, useRef } from "react";
@@ -19,18 +20,14 @@ import {
 } from "lucide-react";
 import { apiService } from "./ApiService";
 import MerchantGraphView from "./MerchantGraphView";
+import MerchantGraphSection from "./MerchantQuality";
+import { TEAM, useRights } from "./ui/rights";
+import { OperatorLogo } from "./ui/OperatorLogo";
+import { card, KpiCard, C, btn, btnGhost, thStyle, Panel, inputStyle } from "./ui/kit";
+import { Select as SearchSelect } from "./ui/inputs";
 
 /* ─── Palette ─────────────────────────────────────────────── */
-const C = {
-  blue: "#1A8FD1", blueD: "#0D6FAB", blueL: "#4FB3E8", navy: "#0D4E7A",
-  pale: "#EDF5FA", surface: "#F0F5F9", line: "#C0D4E6", lineL: "#D4E4F0",
-  text: "#0A1E2E", sub: "#2A4A62", muted: "#5A7A92",
-  green: "#0A9E7A", greenBg: "#DCF5EC", greenTx: "#044D38",
-  amber: "#D08A00", amberBg: "#FBEFD6", amberTx: "#7A4F00",
-  red: "#B03318", redBg: "#FCE4DC", redTx: "#7A2410",
-  greyBg: "#EAF0F5", greyTx: "#3A5A72", violet: "#2E4DB0", violetBg: "#D4DCFA",
-};
-const CHART_COLORS = ["#1A8FD1", "#0D4E7A", "#4FB3E8", "#0A9E7A", "#D08A00", "#2E4DB0", "#B03318", "#6A8AA2"];
+const CHART_COLORS = ["var(--lf-blue,#1A8FD1)", "var(--lf-banner,#0D4E7A)", "var(--lf-blue-l,#4FB3E8)", "#0A9E7A", "#D08A00", "#2E4DB0", "#B03318", "#6A8AA2"];
 const OPERATOR_COLORS: Record<string, string> = { moov: "#00A651", orange: "#FF6600", mtn: "#FFCC00", wave: "#1DC4E9" };
 const POTENTIEL_COLORS: Record<string, string> = {
   "premium": C.violet, "fort potentiel": C.green, "développement": C.amber, "developpement": C.amber, "standard": C.muted,
@@ -54,16 +51,7 @@ function scoreBadge(score: number) {
 }
 
 /* ─── Styles ──────────────────────────────────────────────── */
-const card: React.CSSProperties = { background: "#fff", border: `0.5px solid ${C.line}`, borderRadius: 16 };
-const inputStyle: React.CSSProperties = {
-  width: "100%", height: 36, borderRadius: 10, padding: "0 10px", fontSize: 13, background: "#fff",
-  border: `1.5px solid ${C.line}`, color: C.text, outline: "none", fontFamily: "inherit",
-};
-const btn = (bg: string, color = "#fff"): React.CSSProperties => ({
-  display: "inline-flex", alignItems: "center", gap: 6, padding: "8px 14px", borderRadius: 10, background: bg,
-  color, border: "none", cursor: "pointer", fontSize: 12, fontWeight: 600, fontFamily: "inherit",
-});
-const btnGhost: React.CSSProperties = { ...btn("#fff", C.sub), border: `1px solid ${C.line}` };
+// Carte commune (ui/kit) : même aspect dans tous les modules.
 
 const GLOBAL_CSS = `
 @keyframes lf-pop   { from { transform: scale(0); opacity: 0; } to { transform: scale(1); opacity: 1; } }
@@ -102,12 +90,10 @@ const GLOBAL_CSS = `
 @media (prefers-reduced-motion: reduce) { .lf-marker, .lf-pulse::after, .lf-spin { animation: none !important; } }
 `;
 
-/* ─── Logos opérateurs ────────────────────────────────────── */
+/* ─── Logos opérateurs (logos officiels) ─────────────────── */
 const OPERATOR_LOGOS: Record<string, React.ReactNode> = {
-  moov: (<svg viewBox="0 0 60 24" width="48" height="20" xmlns="http://www.w3.org/2000/svg"><rect width="60" height="24" rx="4" fill="#00A651" /><text x="30" y="17" textAnchor="middle" fontFamily="Arial,sans-serif" fontWeight="bold" fontSize="12" fill="#FFFFFF">Moov</text></svg>),
-  orange: (<svg viewBox="0 0 60 24" width="48" height="20" xmlns="http://www.w3.org/2000/svg"><rect width="60" height="24" rx="4" fill="#FF6600" /><text x="30" y="17" textAnchor="middle" fontFamily="Arial,sans-serif" fontWeight="bold" fontSize="11" fill="#FFFFFF">orange</text></svg>),
-  mtn: (<svg viewBox="0 0 60 24" width="48" height="20" xmlns="http://www.w3.org/2000/svg"><rect width="60" height="24" rx="4" fill="#FFCC00" /><text x="30" y="17" textAnchor="middle" fontFamily="Arial,sans-serif" fontWeight="bold" fontSize="13" fill="#000000">MTN</text></svg>),
-  wave: (<svg viewBox="0 0 60 24" width="48" height="20" xmlns="http://www.w3.org/2000/svg"><rect width="60" height="24" rx="4" fill="#1DC4E9" /><text x="30" y="17" textAnchor="middle" fontFamily="Arial,sans-serif" fontWeight="bold" fontSize="12" fill="#FFFFFF">Wave</text></svg>),
+  moov: <OperatorLogo op="moov" size={26} />, orange: <OperatorLogo op="orange" size={26} />,
+  mtn: <OperatorLogo op="mtn" size={26} />, wave: <OperatorLogo op="wave" size={26} />,
 };
 const OPS = ["moov", "orange", "mtn", "wave"] as const;
 const OpsRow = ({ p, size }: { p: PointOfSale; size?: "sm" }) => (
@@ -121,7 +107,7 @@ const OpsRow = ({ p, size }: { p: PointOfSale; size?: "sm" }) => (
 /* ─── Types ───────────────────────────────────────────────── */
 interface Photo { id: number; image: string; thumbnail: string; type: string; caption: string; order: number }
 interface PointOfSale {
-  id: number; name: string; commune: string; quartier: string; district: string; region: string; type: string; status: string;
+  id: number; merchant_id?: string; name: string; commune: string; quartier: string; district: string; region: string; type: string; status: string;
   branding: string; potentiel: string; potentiel_label: string;
   visibilite: number; accessibilite: number; affluence: number; digitalisation: number;
   moov: boolean; orange: boolean; mtn: boolean; wave: boolean; nb_operateurs: number;
@@ -261,30 +247,7 @@ const Pill = ({ bg, tx, children }: { bg: string; tx: string; children: React.Re
   <span style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 11, padding: "2px 9px", borderRadius: 99, fontWeight: 700, background: bg, color: tx, whiteSpace: "nowrap" }}>{children}</span>
 );
 
-const Kpi = ({ label, value, sub, color, icon: Icon }: { label: string; value: string; sub: string; color: string; icon: React.ComponentType<any> }) => (
-  <div style={{ ...card, padding: 16 }}>
-    <div style={{ display: "flex", justifyContent: "space-between" }}>
-      <p style={{ fontSize: 12, color: C.muted, fontWeight: 500 }}>{label}</p><Icon size={15} style={{ color }} />
-    </div>
-    <p style={{ fontSize: 24, fontWeight: 700, color, marginTop: 4, lineHeight: 1.1 }}>{value}</p>
-    <p style={{ fontSize: 11, color: C.muted, marginTop: 6 }}>{sub}</p>
-  </div>
-);
-
-const Panel = ({ title, subtitle, icon: Icon, right, children, span }: {
-  title: string; subtitle?: string; icon: React.ComponentType<any>; right?: React.ReactNode; children: React.ReactNode; span?: boolean;
-}) => (
-  <div style={{ ...card, padding: 16, gridColumn: span ? "1 / -1" : undefined, minWidth: 0 }}>
-    <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 8, paddingBottom: 12, marginBottom: 12, borderBottom: `0.5px solid ${C.lineL}`, flexWrap: "wrap" }}>
-      <div>
-        <span style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, fontWeight: 700, color: C.text }}><Icon size={14} style={{ color: C.blue }} />{title}</span>
-        {subtitle && <p style={{ fontSize: 11, color: C.muted, marginTop: 3, paddingLeft: 22 }}>{subtitle}</p>}
-      </div>
-      {right}
-    </div>
-    {children}
-  </div>
-);
+const Kpi = KpiCard;
 
 const Empty = ({ title, text, height }: { title: string; text?: string; height?: number }) => (
   <div style={{ height, padding: "28px 16px", textAlign: "center", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center" }}>
@@ -304,7 +267,7 @@ const Field = ({ label, icon: Icon, children }: { label: string; icon?: React.Co
 );
 
 const Select = ({ value, onChange, children, active }: { value: string; onChange: (v: string) => void; children: React.ReactNode; active?: boolean }) => (
-  <select value={value} onChange={(e) => onChange(e.target.value)} style={{ ...inputStyle, cursor: "pointer", ...(active ? { borderColor: C.blue, background: C.pale, fontWeight: 600 } : {}) }}>{children}</select>
+  <SearchSelect value={value} onChange={(e) => onChange(e.target.value)} style={{ ...inputStyle, cursor: "pointer", ...(active ? { borderColor: C.blue, background: C.pale, fontWeight: 600 } : {}) }}>{children}</SearchSelect>
 );
 
 const Bar1 = ({ label, value, max = 100, color, pct = false, target }: { label: string; value: number; max?: number; color: string; pct?: boolean; target?: string }) => {
@@ -405,7 +368,7 @@ function DataTable<T extends { id: number }>({ data, columns, searchKeys, export
               {shown.map((c) => (
                 <th key={c.key} className={c.sort ? "lf-th" : undefined} aria-sort={sortKey === c.key ? (asc ? "ascending" : "descending") : undefined}
                   onClick={() => { if (!c.sort) return; if (sortKey === c.key) setAsc((a) => !a); else { setSortKey(c.key); setAsc(false); } }}
-                  style={{ padding: "0 12px 10px 0", textAlign: c.align || "left", fontSize: 11, fontWeight: 700, color: sortKey === c.key ? C.blueD : C.muted, whiteSpace: "nowrap" }}>
+                  style={{ ...thStyle, textAlign: c.align || "left", color: sortKey === c.key ? C.blueD : C.muted }}>
                   {c.label}{sortKey === c.key && (asc ? " ↑" : " ↓")}
                 </th>
               ))}
@@ -474,9 +437,9 @@ function useLeaflet() {
 type TileKey = "clair" | "osm" | "sombre" | "satellite";
 type MapMode = "cluster" | "markers" | "heat";
 const TILES: Record<TileKey, { label: string; url: string; attr: string; subdomains?: string }> = {
-  clair: { label: "Clair", url: "https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png", attr: "&copy; OpenStreetMap &copy; CARTO", subdomains: "abcd" },
+  clair: { label: "Clair", url: "https://{s}.tile.openstreetmap.fr/hot/{z}/{x}/{y}.png", attr: "&copy; OpenStreetMap France", subdomains: "abc" },
   osm: { label: "OSM", url: "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", attr: "&copy; OpenStreetMap" },
-  sombre: { label: "Sombre", url: "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png", attr: "&copy; OpenStreetMap &copy; CARTO", subdomains: "abcd" },
+  sombre: { label: "Sombre", url: "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}", attr: "Tiles &copy; Esri" },
   satellite: { label: "Satellite", url: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", attr: "Tiles &copy; Esri" },
 };
 const MapChip = ({ active, onClick, title, children }: { active?: boolean; onClick: () => void; title?: string; children: React.ReactNode }) => (
@@ -583,7 +546,7 @@ function LeafletMap({ points, activeLayer, onSelectPoint, scoreMin = 0, height =
             ${opsHtml(p)}
             <div class="lf-pop-grid">
               <div style="background:${C.violetBg};color:${C.violet}"><span style="opacity:.85">Score</span><br/><strong>${esc(p.score)}/100</strong></div>
-              <div style="background:#D6EAF6;color:${C.blueD}"><span style="opacity:.85">Digital</span><br/><strong>${esc(p.digitalisation)}/100</strong></div>
+              <div style="background:var(--lf-tint,#D6EAF6);color:${C.blueD}"><span style="opacity:.85">Digital</span><br/><strong>${esc(p.digitalisation)}/100</strong></div>
               <div style="background:${C.greenBg};color:${C.greenTx}"><span style="opacity:.85">Façade</span><br/><strong>${esc(p.facade_metres)} m</strong></div>
               <div style="background:${C.amberBg};color:${C.amberTx}"><span style="opacity:.85">Opérateurs</span><br/><strong>${esc(p.nb_operateurs)}/4</strong></div>
             </div>
@@ -605,8 +568,18 @@ function LeafletMap({ points, activeLayer, onSelectPoint, scoreMin = 0, height =
   const fitAll = useCallback(() => {
     const L = (window as any).L, map = mapInst.current;
     if (!L || !map || !geoPoints.length) return;
-    if (geoPoints.length === 1) map.flyTo([geoPoints[0].latitude, geoPoints[0].longitude], 15, { duration: 0.9 });
-    else map.flyToBounds(L.latLngBounds(geoPoints.map((p) => [p.latitude, p.longitude])), { padding: [40, 40], maxZoom: 15, duration: 0.9 });
+    // Pas d'animation tant que la carte n'a pas de taille : Leaflet calculerait des coordonnées NaN.
+    map.invalidateSize();
+    const { x: width, y: height } = map.getSize();
+    const animate = width > 0 && height > 0;
+    if (geoPoints.length === 1) {
+      const center = [geoPoints[0].latitude, geoPoints[0].longitude];
+      if (animate) map.flyTo(center, 15, { duration: 0.9 }); else map.setView(center, 15, { animate: false });
+    } else {
+      const bounds = L.latLngBounds(geoPoints.map((p) => [p.latitude, p.longitude]));
+      if (animate) map.flyToBounds(bounds, { padding: [40, 40], maxZoom: 15, duration: 0.9 });
+      else map.fitBounds(bounds, { padding: [40, 40], maxZoom: 15, animate: false });
+    }
   }, [geoPoints]);
 
   useEffect(() => {
@@ -740,6 +713,8 @@ function ImageLightbox({ images, initialIndex, onClose }: { images: Photo[]; ini
    Composant principal
    ═══════════════════════════════════════════════════════════ */
 export default function LanfiaLinkDashboard() {
+  const canExport = useRights("dashboard_analytique")("export");
+  const isTeam = useRights(TEAM);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -813,18 +788,24 @@ export default function LanfiaLinkDashboard() {
   /** On charge toute la base des PDV une seule fois ; les filtres s'appliquent ensuite côté navigateur.
    *  Ainsi « Toute la base » du ciblage est réellement toute la base, et filtrer est instantané. */
   const fetchPoints = useCallback(async (isRefresh = false) => {
-    isRefresh ? setRefreshing(true) : setLoading(true);
+    if (isRefresh) setRefreshing(true); else setLoading(true);
     setError(null);
     try {
-      const response = await apiService.getPointsVenteAnalytics({ nature: "pdv" });
-      if (!response.ok) throw new Error("Impossible de charger les points de vente.");
-      const raw = await response.json();
-      const data: any[] = Array.isArray(raw) ? raw : raw?.results ?? [];
-      const mapped: PointOfSale[] = data.filter((p) => (p.nature || "pdv") === "pdv").map((p) => {
+      // Boutiques seulement (les pushcarts ont leur écran), toutes les pages : 200 par page, 50 000 au plus.
+      const data: any[] = [];
+      for (let page = 1; page <= 250; page++) {
+        const response = await apiService.getPointsVenteAnalytics({ kind: "boutiques", page, page_size: 200 });
+        if (!response.ok) throw new Error("Impossible de charger les points de vente.");
+        const raw = await response.json();
+        const rows: any[] = Array.isArray(raw) ? raw : raw?.results ?? [];
+        data.push(...rows);
+        if (Array.isArray(raw) || !rows.length || data.length >= (raw?.count ?? 0)) break;
+      }
+      const mapped: PointOfSale[] = data.map((p) => {
         const moov = Boolean(p.moov), orange = Boolean(p.orange), mtn = Boolean(p.mtn), wave = Boolean(p.wave);
         const nb_operateurs = [moov, orange, mtn, wave].filter(Boolean).length;
         return {
-          id: p.id, name: p.name, commune: p.commune, quartier: p.quartier || "", district: p.district || "", region: p.region || "",
+          id: p.id, merchant_id: p.merchant_id || undefined, name: p.name, commune: p.commune, quartier: p.quartier || "", district: p.district || "", region: p.region || "",
           type: p.type, status: p.status, branding: p.brander ? "Brandé" : "Non brandé",
           potentiel: p.potentiel || "standard", potentiel_label: p.potentiel_label || "Standard",
           visibilite: p.visibilite || 0, accessibilite: p.accessibilite || 0, affluence: p.affluence || 0, digitalisation: nb_operateurs * 25,
@@ -1124,7 +1105,7 @@ export default function LanfiaLinkDashboard() {
             <BarChart data={brandingVsPotential} barGap={4} margin={{ top: 8, right: 8, left: -20, bottom: 0 }}>
               <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={C.surface} />
               <XAxis dataKey="niveau" {...axis} /><YAxis {...axis} allowDecimals={false} />
-              <Tooltip content={<ChartTip />} cursor={{ fill: `${C.blue}10` }} /><Legend iconType="circle" iconSize={8} wrapperStyle={{ fontSize: 11 }} />
+              <Tooltip content={<ChartTip />} cursor={{ fill: `color-mix(in srgb, ${C.blue} 6%, transparent)` }} /><Legend iconType="circle" iconSize={8} wrapperStyle={{ fontSize: 11 }} />
               <Bar dataKey="Brandé" fill={C.green} radius={[4, 4, 0, 0]} /><Bar dataKey="Non brandé" fill={C.amber} radius={[4, 4, 0, 0]} />
             </BarChart></ResponsiveContainer></div>
         ) : <Empty title="Aucune donnée" height={chartH} />}
@@ -1144,7 +1125,7 @@ export default function LanfiaLinkDashboard() {
           <div style={{ height: chartH }}><ResponsiveContainer width="100%" height="100%">
             <BarChart data={topCommunes} barGap={2} margin={{ top: 8, right: 8, left: -20, bottom: 0 }}>
               <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={C.surface} /><XAxis dataKey="commune" {...axis} /><YAxis {...axis} allowDecimals={false} />
-              <Tooltip content={<ChartTip />} cursor={{ fill: `${C.blue}10` }} /><Legend iconType="circle" iconSize={8} wrapperStyle={{ fontSize: 11 }} />
+              <Tooltip content={<ChartTip />} cursor={{ fill: `color-mix(in srgb, ${C.blue} 6%, transparent)` }} /><Legend iconType="circle" iconSize={8} wrapperStyle={{ fontSize: 11 }} />
               {OPS.map((op) => <Bar key={op} dataKey={op} name={op === "mtn" ? "MTN" : op[0].toUpperCase() + op.slice(1)} fill={OPERATOR_COLORS[op]} radius={[3, 3, 0, 0]} />)}
             </BarChart></ResponsiveContainer></div>
         ) : <Empty title="Aucune donnée" height={chartH} />}
@@ -1173,7 +1154,7 @@ export default function LanfiaLinkDashboard() {
           <div style={{ height: chartH }}><ResponsiveContainer width="100%" height="100%">
             <BarChart data={byClasseQuartier} margin={{ top: 8, right: 8, left: -20, bottom: 0 }}>
               <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={C.surface} /><XAxis dataKey="name" {...axis} /><YAxis {...axis} allowDecimals={false} />
-              <Tooltip content={<ChartTip />} cursor={{ fill: `${C.blue}10` }} />
+              <Tooltip content={<ChartTip />} cursor={{ fill: `color-mix(in srgb, ${C.blue} 6%, transparent)` }} />
               <Bar dataKey="value" name="PDV" radius={[4, 4, 0, 0]}>{byClasseQuartier.map((_, i) => <Cell key={i} fill={CHART_COLORS[i % CHART_COLORS.length]} />)}</Bar>
             </BarChart></ResponsiveContainer></div>
         ) : <Empty title="Aucune donnée" height={chartH} />}
@@ -1436,7 +1417,7 @@ export default function LanfiaLinkDashboard() {
     const synth: [string, string][] = [
       ["Score global", `${selected.score}/100`], ["Potentiel", selected.potentiel_label], ["Branding", selected.branding], ["Grande voie", selected.grandeVoie ? "Oui" : "Non"],
       ["Façade visible", `${selected.facade_metres} m`], ["Ancienneté", `${selected.anciennete_annees} ans`], ["Concurrents", selected.nb_concurrents_label],
-      ["Classe quartier", selected.classe_quartier_label], ["CA mensuel", `${fmt(selected.caMensuel)} CFA`], ["Agent", selected.agent_name || selected.agent],
+      ["Classe quartier", selected.classe_quartier_label], ["CA mensuel", `${fmt(selected.caMensuel)} FCFA`], ["Agent", selected.agent_name || selected.agent],
       ["Propriétaire", selected.owner || "—"], ["Téléphone", selected.phone || "—"], ["Date collecte", selected.dateCollecte], ["Photos", `${selected.photos_count}`],
     ];
     const elig = [
@@ -1596,7 +1577,7 @@ export default function LanfiaLinkDashboard() {
       <div style={{ background: C.navy, borderRadius: 16, padding: 20, display: "flex", justifyContent: "space-between", gap: 16, flexWrap: "wrap", alignItems: "center" }}>
         <div>
           <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6 }}>
-            <BarChart3 size={16} style={{ color: C.blueL }} /><span style={{ color: "rgba(200,230,248,.9)", fontSize: 12, fontWeight: 600 }}>LanfiaLink Analyse POS</span>
+            <BarChart3 size={16} style={{ color: C.blueL }} /><span style={{ color: "rgba(200,230,248,.9)", fontSize: 12, fontWeight: 600 }}>Points de vente · Analyse des points de vente</span>
           </div>
           <p style={{ color: "#fff", fontSize: 16, fontWeight: 700 }}>Scores, potentiel et ciblage de vos points de vente</p>
           <div style={{ display: "flex", gap: 10, marginTop: 10, flexWrap: "wrap", alignItems: "center" }}>
@@ -1617,7 +1598,7 @@ export default function LanfiaLinkDashboard() {
             ))}
           </div>
           <button onClick={() => fetchPoints(true)} disabled={refreshing} style={{ ...btn("rgba(79,179,232,.18)"), opacity: refreshing ? 0.7 : 1 }}><RefreshCw size={13} className={refreshing ? "lf-spin" : undefined} />{refreshing ? "Actualisation…" : "Actualiser"}</button>
-          <button onClick={handleExport} style={btn(C.blue)}><Download size={13} /> Exporter CSV</button>
+          {canExport && <button onClick={handleExport} style={btn(C.blue)}><Download size={13} /> Exporter CSV</button>}
         </div>
       </div>
 
@@ -1725,7 +1706,8 @@ export default function LanfiaLinkDashboard() {
 
       {/* Vues */}
       {view === "graphe" && (
-        <MerchantGraphView points={filtered} allPoints={pointsOfSale} selectedId={selectedId} onSelect={setSelectedId} onOpenFiche={openFiche} />
+        <MerchantGraphSection isSuperUser={isTeam()} registry={
+          <MerchantGraphView points={filtered} allPoints={pointsOfSale} selectedId={selectedId} onSelect={setSelectedId} onOpenFiche={openFiche} />} />
       )}
       {view === "ciblage" && renderCiblage()}
       {view === "carte" && renderCarte()}

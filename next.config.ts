@@ -1,15 +1,10 @@
-/** @type {import('next').NextConfig} */
-import type { Configuration } from 'webpack';
+import type { NextConfig } from "next";
 
-const nextConfig = {
-  // Configuration ESLint
-  eslint: {
-    ignoreDuringBuilds: true,
-  },
-  
-//   // Exemple de config Webpack avec typage
-//   experimental: {
-//     missingSuspenseWithCSRBailout: false,
-// }
+const nextConfig: NextConfig = {
+  // Les adresses de l'API Django finissent par « / » : ne pas les rediriger (relais src/app/api)
+  skipTrailingSlashRedirect: true,
+  // Dossier de compilation séparé possible (NEXT_DIST_DIR) : deux serveurs de dev ne doivent jamais partager .next
+  distDir: process.env.NEXT_DIST_DIR || ".next",
 };
+
 export default nextConfig;
